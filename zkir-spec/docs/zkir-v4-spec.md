@@ -1,0 +1,497 @@
+# ZKIR v4 language specification
+
+This reference specifies ZKIR 4.0, as implemented by `midnight-zkir` 4.0.0-rc.1 at `c7d8fd6dee401a7faba7114073e3e71edcf390f6`.  It covers the source format, witness preprocessing, the circuit relation at the chip interface, and proving and verification with fixed inner verifying keys.  The [v3 specification](zkir-v3-spec.md) has its own source and proof scope.  [Pinned Rust source](https://github.com/midnightntwrk/midnight-zkir/tree/c7d8fd6dee401a7faba7114073e3e71edcf390f6)
+
+| Dependency | Revision |
+| --- | --- |
+| `midnight-ledger` (`transient-crypto`, `base-crypto`, `serialize`) | `9ec7289eb592ef4d2f38d12077a09dceea1af428` |
+| `midnight-zk` (`midnight-zk-stdlib`, `midnight-circuits`, `midnight-curves`, `midnight-proofs`) | `7294e3c968533920b88185b72b8934f17d0922ff` |
+| `blake2b_halo2` | `6d9828c922f5cecf0d4f0666a119581abe7ff950` |
+| `sha3-circuit` | `a66a403a55bc9531d9084eef2923c6353d763edf` |
+
+[Cargo.lock](../../Cargo.lock)
+
+## Overview
+
+ZKIR is the circuit language emitted by Midnight's Compact compiler.  A source describes a straight-line computation on named, typed values and the constraints that make its result verifiable.  The author of a contract chooses which facts to expose.  Reading a transcript, returning a value, and publishing a field each have a different effect on what the verifier can check.  [Worked contract example](#74-a-hash-preimage-and-its-public-nullifier)
+
+| Stage | Input | Result |
+| --- | --- | --- |
+| Compile | A ZKIR source (`.zkir` JSON or `.bzkir` tagged binary) and public proving parameters | The `zkir compile` command generates the proving and verifying keys.  `compile-many` handles a directory.  `mock-compile` reports the circuit cost, including rows and size parameter `k`. |
+| Prove | The source, its proving key, parameters and a call's proof preimage | The prover preprocesses the call, uses the resulting witness to prove the circuit, and returns a proof, an external statement and impact skip information. |
+| Verify | The source's verifying key, verifier parameters, the proof and the caller-supplied statement | The ledger prepends the encodings of the accumulators carried by the proof to the statement, verifies the outer proof on that full instance, and checks each deferred pairing. |
+
+The proving key can be reused for different calls to the same circuit.  The caller chooses the verifying key and the statement it expects.  [Compiler commands](../../zkir/src/main.rs) · [Proving and verification](#6-proving-and-verification)
+
+## 1. Source and representation
+
+An `IrSource` contains a version, ordered typed input names, an ordered output type signature, a Boolean communications commitment flag, a sequence of instructions, and a table of fixed inner verifying keys.  Instructions operate on typed values by name in one straight-line sequence.  Each ordinary operand is either a lookup in the value store or a native field immediate.  Proof identifiers use a separate store of opaque byte blobs.  Instruction results bind identifiers as evaluation proceeds.  A producer gives each declared input and each value result a fresh name in the value store, so later references denote the same value in both passes.
+
+In the abstract syntax below, brackets denote ordered lists.  The two kinds of name have the same identifier representation.  The instruction determines which store supplies a lookup or receives a binding.
+
+```text
+Source       ::= (V0, [TypedInput], [Type], CommitFlag, [Instruction], [KeyBytes])
+TypedInput   ::= (ValueName, Type)
+Operand      ::= Variable(ValueName) | Immediate(NativeFieldElement)
+ValueName    ::= Identifier
+ProofName    ::= Identifier
+KeyBytes     ::= [Byte]
+CommitFlag   ::= true | false
+```
+
+Section 2 defines `Type`.  The signatures in §4 complete the grammar for `Instruction`.  For example, `InnerProof` binds a `ProofName`, and the `proof` field of `PrepareVerification` reads that name.  The latter instruction binds its accumulator result to a `ValueName`.  [Abstract syntax](../src/zkir-v4/Syntax.agda)
+
+The Rust VM checks proof bindings, accumulator use and fixed-key table coverage before preprocessing or synthesis.  Preprocessing then checks the operands and streams as it executes.  The stronger Agda predicate `Producer`, decided by `producer?`, also checks single assignment, operand scope and types, instruction-specific widths and arities, and placement of the final `Output`.  The correspondence theorems in §8 use this producer discipline.  [Rust preprocessing](../../zkir/src/ir_vm.rs#L238) · [Agda producer checker](../src/zkir-v4/Producer.agda)
+
+`IrSource::load` accepts a JSON object with `"version": {"major": 4, "minor": 0}`.  The remaining top-level fields are `inputs`, `outputs`, `do_communications_commitment`, `instructions`, and optional `inner_vks` (default `[]`).  A typed input has fields `name` and `type`.  Each instruction has an `op` tag with its snake-case spelling and the fields listed in [§4](#4-instructions).  JSON ordinary operands are strings.  Variable references begin with `%`.  Immediates start with `0x` or `0X` and contain hex-encoded little-endian bytes representing an integer below the native field order, optionally preceded by a minus sign for field negation.  For example, `"0x0001"` denotes 256.  Use an even number of hex digits with at least one byte.  `load_constant.encoding` is an array of immediate strings and `prepare_verification.vk_hash` is a hex byte string.  `inner_vks` is an array of byte arrays.  [JSON loader and instruction definitions](../../zkir/src/ir.rs)
+
+The tagged binary format uses the pinned ledger `serialize` crate.  Source input uses `load_ir_from_tagged`.  The source payload serializes its fields in their Rust declaration order and encodes the minor version as variant zero.  The instruction table lists the zero-based variant discriminants.  Each variant's payload serializes its fields in declaration order.  Operand variant 0 carries an identifier.  For variant 1 the writer serializes the field value as lowercase little-endian hex with a `0x` prefix.  It drops high zero bytes, keeping one byte for zero.  Thus JSON operands `"0x2a00"` and `"0X2A"` both serialize with the string payload `"0x2a"`.  A binary type discriminant selects the type in [§2](#2-types-and-encodings).  It carries a serialized `u32` length only for discriminant 15.  The decoder rejects zero, 32 and values above 2²⁴ for discriminant 15.  [Tagged serialization](../../zkir/src/ir.rs) · [Type serialization](../../zkir/src/ir_types.rs)
+
+| Object | Tag |
+| --- | --- |
+| Source | `ir-source[v4-generic]` |
+| Instruction | `ir-instruction[v4]` |
+| Type | `ir-type[v2]` |
+| Identifier | `zkir-identifier[v1]` |
+| Typed identifier | `zkir-typed-identifier[v2]` |
+| Operand | `zkir-operand[v1]` |
+| Minor version | `ir-minor-version[v4]` |
+| Prover key for this source | `prover-key[v8](ir-source[v4-generic])` |
+
+The tagged prover key read by `load_prover_key_from_tagged` wraps a length-prefixed raw key byte vector.  The separate raw format read by `read_raw_pk` is gzip-compressed `MidnightPK` in `RawBytesUnchecked` format.  The writer uses gzip level 6.  The relation embedded in the key is itself a length-prefixed tagged source.  [Key methods](../../zkir/src/ir.rs) · [Relation serialization](../../zkir/src/ir_vm.rs#L1861) · [Ledger prover key](https://github.com/midnightntwrk/midnight-ledger/blob/9ec7289eb592ef4d2f38d12077a09dceea1af428/transient-crypto/src/proofs.rs#L265-L389)
+
+## 2. Types and encodings
+
+Let `F` be the BLS12-381 scalar field, also the Jubjub base field.  Write ⟦x⟧ for the canonical unsigned integer representative of a field element.  The native bit width is 255 and 31 whole bytes always fit in one native element.  The `Bool` and `Byte` types are separate from `Native`.  In particular, a guard or selector uses a `Native` with value zero or one.  `Bytes(n)` is a byte string of exactly `n` bytes for `1 ≤ n ≤ 2²⁴`.  Its JSON length uses decimal digits with no leading zero.  Edwards point types are in the prime-order subgroups.  An `Accumulator` is a pair of BLS12-381 G1 points with implicit unit scalars, one point per side of the deferred KZG pairing.  [Rust type and value definitions](../../zkir/src/ir_types.rs)
+
+| Type | JSON | Binary | Width in `F` | Typed encoding |
+| --- | --- | ---: | ---: | --- |
+| `Native` | `Scalar<BLS12-381>` | 0 | 1 | One field element |
+| `Bool` | `Bool` | 13 | 1 | Zero or one |
+| `Byte` | `Byte` | 14 | 1 | Integer in `[0, 256)` |
+| `Bytes(n)` | `Bytes<n>` | 1 for 32, 15 otherwise | ⌈n/31⌉ | Little-endian chunks |
+| `JubjubPoint` | `Point<Jubjub>` | 2 | 2 | Affine `x, y` |
+| `JubjubScalar` | `Scalar<Jubjub>` | 3 | 1 | Canonical scalar integer |
+| `Secp256k1Point` | `Point<Secp256k1>` | 4 | 5 | Encoded `x`, encoded `y`, identity flag |
+| `Secp256k1Base` | `Base<Secp256k1>` | 5 | 2 | Foreign-field limbs |
+| `Secp256k1Scalar` | `Scalar<Secp256k1>` | 6 | 2 | Foreign-field limbs |
+| `Secp256r1Point` | `Point<Secp256r1>` | 7 | 5 | Encoded `x`, encoded `y`, identity flag |
+| `Secp256r1Base` | `Base<Secp256r1>` | 8 | 2 | Foreign-field limbs |
+| `Secp256r1Scalar` | `Scalar<Secp256r1>` | 9 | 2 | Foreign-field limbs |
+| `Curve25519Point` | `Point<Curve25519>` | 10 | 4 | Encoded `x`, encoded `y` |
+| `Curve25519Base` | `Base<Curve25519>` | 11 | 2 | Foreign-field limbs |
+| `Curve25519Scalar` | `Scalar<Curve25519>` | 12 | 2 | Foreign-field limbs |
+| `Accumulator` | `Accumulator` | 16 | 12 | Encoded left point, 1, encoded right point, 1 |
+
+### 2.1 Typed encoding
+
+`encode(v)` maps a typed value to native field elements.  `decode(t, w)` succeeds when `w` has the width prescribed for `t`, the type decoder succeeds, and re-encoding the result reproduces `w` exactly.  [Rust codec dispatch](../../zkir/src/ir_instructions/encode.rs)
+
+For a foreign field of order `p`, let `u = (x − 1) mod p` be the least nonnegative representative.  The public-input codec writes `[u mod 2ᵏ, ⌊u / 2ᵏ⌋]`, low part first.  For the Secp256k1 and Secp256r1 base and scalar fields and the Curve25519 base field, `k = 192` (three 64-bit limbs in the first native element).  For the Curve25519 scalar field, `k = 204` (four 51-bit limbs).  For example, `Base<Secp256k1>` value `2¹⁹² + 5` has typed encoding `[4, 1]`.  A `load_constant` for that value takes `"encoding": ["0x04", "0x01"]`.  The pinned definitions are normative for the field encodings.  [AssignedField public-input codec](https://github.com/midnightntwrk/midnight-zk/blob/7294e3c968533920b88185b72b8934f17d0922ff/circuits/src/field/foreign/field_chip.rs#L124-L167) · [Field parameters](https://github.com/midnightntwrk/midnight-zk/blob/7294e3c968533920b88185b72b8934f17d0922ff/circuits/src/field/foreign/params.rs#L181-L381)
+
+A foreign point encodes its affine `x` fields followed by its `y` fields.  A Weierstrass point appends a native identity flag, zero for an ordinary point and one for the identity.  For the identity it applies the coordinate field codec to `(0, 0)`.  The Edwards identity has affine coordinates `(0, 1)`.  Each accumulator side encodes a BLS12-381 G1 point followed by its unit scalar.  The G1 coordinates use the same shifted-field rule with `k = 224` (four 56-bit limbs in the first element), giving five fields per point including its identity flag.  The decoder checks the canonical encoding of each point and unit scalar.  A decoded accumulator may still fail the pairing check.  [Weierstrass codec](https://github.com/midnightntwrk/midnight-zk/blob/7294e3c968533920b88185b72b8934f17d0922ff/circuits/src/ecc/foreign/weierstrass_chip.rs#L230-L242) · [Foreign Edwards codec](https://github.com/midnightntwrk/midnight-zk/blob/7294e3c968533920b88185b72b8934f17d0922ff/circuits/src/ecc/foreign/edwards_chip.rs#L351-L357) · [Accumulator codec](https://github.com/midnightntwrk/midnight-ledger/blob/9ec7289eb592ef4d2f38d12077a09dceea1af428/transient-crypto/src/proofs.rs#L393-L547)
+
+For bytes, partition `v` from the first byte into contiguous chunks of at most 31.  Pack chunk `b₀…bᵣ₋₁` as `Σ bᵢ·256ⁱ`.  For each chunk of width `r`, decoding requires the corresponding field element to be below `256ʳ`, then emits exactly `r` little-endian bytes.  The last field of a 32-byte encoding must be below 256.  Leading and trailing zero bytes remain part of the declared length.  This encoding governs declared inputs, typed transcript reads, constants, `Encode`, and the encoded input and return values in the communications commitment.  [Byte codec](../../zkir/src/ir_instructions/encode.rs)
+
+### 2.2 Byte conversion
+
+`ToBytes` on a prime-field type emits the canonical integer in 32 little-endian bytes.  `FromBytes` to a prime-field type interprets its byte string as a little-endian unsigned integer and reduces it modulo the destination field order.  Any supported byte-string length is allowed for the reduction.  A 32-byte encoding of the native field order therefore reduces to native zero through `FromBytes`.  If parsed as a typed `Native` field immediate, that integer is out of range.
+
+For Jubjub and Curve25519 points the compressed representation has the 32 little-endian bytes of the `y` coordinate with the parity of `x` in the high bit.  The Edwards identity encodes as byte 1 followed by 31 zero bytes.  For Secp256k1 and Secp256r1 the representation has a SEC1 prefix `0x02` or `0x03` followed by the 32 big-endian bytes of the `x` coordinate.  For each of the latter two curves, the 33-byte string of zeros represents the identity.  Decoding points checks the length, decodes into the point type, and requires equality to the canonical re-encoding.  It rejects wrong lengths, off-curve points, points outside the relevant subgroup, and noncanonical bytes, including an alternate sign for an Edwards point with `x = 0`.  Synthesis for point decoding assigns the decoded point and constrains its compressed encoding to equal the operand bytes.  [Byte encoding](../../zkir/src/ir_instructions/to_bytes.rs) · [Byte decoding](../../zkir/src/ir_instructions/from_bytes.rs)
+
+## 3. Two execution passes
+
+For a source `S` that synthesizes, write `C(S)` for the constraints and the ordered public cells determined by its instructions.  Write `C(S; π, w)` when the assignment `w` satisfies every constraint and the public cells equal the field vector `π`.  The **circuit relation** on instances is therefore `Rₛ(π) ≡ ∃ w. C(S; π, w)`.  The external statement supplied to the ledger is a suffix of `π`.  For a source with no accumulator exposures it is the whole vector.  [Circuit model](../src/zkir-v4/Circuit.agda) · [Instance layout](#6-proving-and-verification)
+
+Preprocessing executes on `IrValue`s, such as a native field element, a point, or a byte string.  During synthesis a `CircuitValue` represents the corresponding assigned cell or collection of cells.  The source fixes how those cells are wired even when their values are unknown at key generation.  The **honest witness** draws its named values, full public input and ordered proof-slot bytes from a successful VM run, together with the binding input and optional commitment pair from the preimage.  Whether this witness satisfies `C(S)`, and whether an arbitrary satisfying witness explains a legal run, are the two different questions in §8.  [Rust value representations](../../zkir/src/ir_types.rs) · [Honest witness](../src/zkir-v4/CircuitProof.agda)
+
+### 3.1 Preprocessing
+
+The preimage carries the ordered raw declared inputs, a native `binding_input`, an optional pair `(commitment, randomness)`, and a key location for the proving interface.  Each of its four streams has an independent cursor.
+
+| Preimage stream | Consumer | Active guard | Zero guard |
+| --- | --- | --- | --- |
+| `public_transcript_inputs` | `Impact` | Match and consume one native field per operand. | Consume nothing.  Append one zero per operand to the statement. |
+| `public_transcript_outputs` | `PublicInput` | Decode and consume the declared type's width in fields. | Consume nothing.  Bind the typed default. |
+| `private_transcript` | `PrivateInput` | Decode and consume the declared type's width in fields. | Consume nothing.  Bind the typed default. |
+| `inner_proofs` | `InnerProof` | Consume one `Direct` blob and bind its bytes. | Consume one `Direct` blob and bind the empty byte string. |
+
+Before the walk, preprocessing checks the proof bindings, accumulator uses, and key table (§5).  It decodes the declared inputs in order and requires exact consumption of their raw vector.  It initializes all four cursors to zero, the accumulator public-input block to empty, and the external statement block to the binding input followed by the supplied commitment if enabled.  With commitment enabled, the pair `(c, r)` must be supplied.  With commitment disabled, the optional pair is ignored by the relation.  The return value list and the impact skip list both start empty.
+
+The walk applies the rules in [§4](#4-instructions).  An omitted guard on a typed read means the read is active.  The defaults are zero for a field or byte, false for `Bool`, the all-zero string of the specified length for bytes, and the group identity for points.  For `Accumulator`, `trivial_accumulator()` gives the G1 identity with scalar one on each side, so the deferred pairing equation holds.  [Default values](../../zkir/src/ir_types.rs#L535) · [Trivial accumulator](../../zkir/src/ir_instructions/accumulate.rs#L34-L39)
+
+In the pinned Rust implementation, a short active `PublicInput` or `PrivateInput` slice can panic.  A producer must supply sufficient data for these reads.  Mismatched or unavailable fields for an active `Impact` and a missing proof slot fail with explicit errors.
+
+At the end all four streams must be exhausted exactly, including placeholder proof slots for inactive proofs.  Each executed `Output` checks the complete declared return signature and appends its operands to the return list.  The Rust walk continues after `Output`.  For a nonempty return signature, `producer?` requires one final `Output`.  An empty signature permits either no `Output` or a single final `Output` with no operands.  `check` runs preprocessing and returns only the skip list.  [Preprocessing](../../zkir/src/ir_vm.rs#L238) · [Proof preimage](https://github.com/midnightntwrk/midnight-ledger/blob/9ec7289eb592ef4d2f38d12077a09dceea1af428/transient-crypto/src/proofs.rs#L1103-L1126)
+
+With commitment enabled, let `message = raw_inputs ++ encode(returns)`, where the encodings of successive return values are concatenated in order.  The ledger function `transient_commit(message, r)` hashes the native-field sequence `[r] ++ message` with Poseidon.  Preprocessing requires this hash to equal the supplied `c`.  For example, one native input 7, one native return 8 and randomness 9 give the hash input `[9, 7, 8]`.  With binding input 99 and no impacts, the external statement is `[99, c]`.  [Ledger commitment](https://github.com/midnightntwrk/midnight-ledger/blob/9ec7289eb592ef4d2f38d12077a09dceea1af428/transient-crypto/src/hash.rs#L84-L88) · [VM commitment check](../../zkir/src/ir_vm.rs#L972-L983)
+
+### 3.2 Circuit synthesis
+
+Synthesis walks the same sequence on assigned cells.  Native immediates and `LoadConstant` are fixed assignments.  Declared inputs and typed transcript reads assign cells of the specified type from witness memory.  Proof bindings supply byte witnesses by position for the recursive verifier gadget.  Derived cells use the operation-specific contracts in [§4](#4-instructions).  Synthesis can construct its layout without a known witness.  With a known preprocessing result, the implementation checks several assignments against the stored values.  Those diagnostics impose no constraints on independently supplied witnesses.
+
+`PublicInput` and `PrivateInput` have the same synthesis behavior: each assigns a free typed witness value and omits the guard from constraints.  Thus an inactive read's default is enforced by preprocessing alone.  `Impact` converts its guard to a bit and resolves every operand as `Native` even when the guard is false.  It exposes a selection between the operand and zero.  `VerifyAccumulator` exposes the accumulator encoding inline.  All the external statement cells are exposed after the walk, with the binding input first, then the commitment if enabled, then impact fields in instruction order.  With commitment enabled, the circuit constrains `c` to the Poseidon hash of the sequence in §3.1.  It reconstructs the input portion by encoding the declared names from final witness memory in declaration order.  Single assignment preserves their initial values, whose encodings reproduce `raw_inputs`.  [Synthesis](../../zkir/src/ir_vm.rs#L1031)
+
+The types pass computes types for intermediate assignments to select required chips.  It copies the appropriate operand type for same-result-type operations, derives curve and coordinate types from their input types, uses explicit types for reads and conversions, and computes byte lengths for byte operations.  The pass enables the curve chips for encountered types, BLS12-381 and Poseidon for accumulators, the hash-specific chips for hash instructions, and Poseidon for the communications commitment.  The architecture allocates four power-of-two range columns.  The pass can infer an output without checking every operand or shape.  A producer still supplies well-scoped and correctly typed operands, legal bounds and arities, and a valid output signature.  [Types pass](../../zkir/src/type_inference.rs)
+
+### 3.3 Where a condition is checked
+
+A circuit constraint applies to every assignment, including one supplied independently of preprocessing.  A VM check applies to the particular preimage being executed.  A producer obligation is a premise about the source or its intended use.  For example, the VM accepts `Assert(x)` only for native one, whereas the lowering constrains `x ≠ 0`.  If earlier instructions constrain `x` to be a bit, these conditions coincide.  A diagnostic that compares a computed cell with its known VM value during proving adds no such bit constraint.  [Assertion in the two passes](../../zkir/src/ir_vm.rs) · [Replay premises](#82-producer-obligations-and-faithfulness)
+
+| Boundary | Example condition | Outcome when it fails |
+| --- | --- | --- |
+| Rust source loader | JSON has a supported major and minor version, and operands have a valid representation. | Loading returns an error before a preimage is supplied. |
+| Rust validation shared by both passes | A prepared proof has a preceding binding with matching guard, and consumed accumulators and referenced keys satisfy §5. | The source fails validation independently of witness values. |
+| Agda producer checker | Declared inputs and value results have fresh names, operands have supported types, and `Output` has the required placement. | `producer?` excludes the source from the producer theorems.  Rust can still execute some such sources, including instructions after `Output`. |
+| VM preprocessing | An active impact matches the next transcript fields, all streams finish together, and an enabled commitment matches the run. | `check` and `prove` can return a preprocessing error.  At this pin a short active typed transcript read can instead panic during slicing. |
+| Circuit construction | The source selects a supported chip operation and parameters.  For example, comparison widths 253 and 254 exceed the production gadget limit after padding. | Construction may return a synthesis error or, for this width check, panic.  A preimage can already have passed preprocessing. |
+| Circuit satisfaction | The public and witness cells satisfy every emitted constraint, including the equality from `ConstrainEq`. | An assignment with unequal cells fails that constraint in the constructed circuit. |
+| Ledger verification | The carried count matches the key, the outer proof verifies for the reconstructed instance, and every carried accumulator passes its pairing check. | The verifier rejects.  In particular, the pairing stage can reject after successful outer verification. |
+
+Sections 4 and 5 give the per-instruction conditions.  The implementation divergence report records the evidence for the comparison bound, output placement and transcript panic at this pin.  [Implementation divergences](zkir-v4-divergences.md) · [Producer checker](../src/zkir-v4/Producer.agda) · [Verifier interface](#6-proving-and-verification)
+
+## 4. Instructions
+
+The tables are in binary variant order.  Signatures name the JSON fields in payload order.  An operand field contains a variable reference or immediate, and its annotation gives the type of the resolved value.  A result field contains an identifier to bind, and its annotation gives the type of the value written there.  For example, `encode(input: T, outputs: [N])` takes one operand and an array of result names such as `["%lo", "%hi"]`.  Fields such as `bits`, `type` and `alignment` carry literal instruction parameters.  `N` is `Native`, `Bₙ` is `Bytes(n)`, `T` is a typed value, and brackets denote lists.  `Prime` means `Native` and the seven other prime-field types in [§2](#2-types-and-encodings).  `Point` ranges over the four point types, with `Base` and `Scalar` referring to the corresponding fields.  A native bit is an `N` restricted to `0, 1`.  Operand lookups, type mismatches, and arity mismatches fail unless an explicit off-circuit guard suppresses them.  A synthesis column may describe a constraint that becomes unsatisfiable on an invalid witness, or a structural error that prevents circuit construction, depending on whether the problem is in the value or the source.
+
+The formal status for every row is an executable preprocessing rule and circuit contract.  The common value operations share a functional primitive.  Bit decomposition, assertion, selection, equality, aligned hashes, transcript reads, outputs and recursion have separate circuit rules.  Section 8.2 gives the hypotheses under which the two executions agree.  [Value operations](../src/zkir-v4/Operations.agda) · [Stateful instructions](../src/zkir-v4/Semantics.agda) · [Circuit dispatch](../src/zkir-v4/Circuit.agda)
+
+### 4.1 Core instructions
+
+| No. | JSON operation and signature | Preprocessing and rejection | Synthesis contract | Rust source |
+| ---: | --- | --- | --- | --- |
+| 0 | `encode(input: T, outputs: [N])` | Write the canonical encoding, with exactly one name per field.  Accumulators may be inspected this way without consumption. | Constrain the canonical field representation, including each accumulator point and unit scalar. | [Encode](../../zkir/src/ir_instructions/encode.rs) |
+| 1 | `assert(cond: N)` | Require a native bit equal to 1. | Enforce that the operand is nonzero. | [Preprocess](../../zkir/src/ir_vm.rs#L438) · [Synthesis](../../zkir/src/ir_vm.rs#L1204) |
+| 2 | `cond_select(bit: N, a: T, b: T, output: T)` | Require a native bit and identical types, including byte length.  Resolve both arms and select `a` for 1, `b` for 0. | Constrain the selector to be a bit and select on the supported types in [§4.3](#43-type-support). | [Selection](../../zkir/src/ir_instructions/select.rs) |
+| 3 | `constrain_bits(val: N, bits: u32)` | Require `bits < 255` and ⟦val⟧ < 2ᵇⁱᵗˢ. | Decompose to at most 255 bits.  At width 255 the chip checks canonicality.  Wider decompositions exceed the chip bound. | [Preprocess](../../zkir/src/ir_vm.rs#L498) · [Synthesis](../../zkir/src/ir_vm.rs#L1218) |
+| 4 | `constrain_eq(a: T, b: T)` | Require the same type and equal values. | Require equality on supported types, including componentwise equality of byte strings of identical length. | [Equality constraint](../../zkir/src/ir_instructions/constrain_eq.rs) |
+| 5 | `constrain_to_boolean(val: N)` | Require a native bit. | Convert the cell to a bit, constraining its value. | [Preprocess](../../zkir/src/ir_vm.rs#L497) · [Synthesis](../../zkir/src/ir_vm.rs#L1233) |
+| 6 | `copy(val: T, output: T)` | Bind the same value.  Reject `Accumulator`. | Reuse the assigned value.  Reject `Accumulator`. | [Preprocess](../../zkir/src/ir_vm.rs#L488) · [Synthesis](../../zkir/src/ir_vm.rs#L1239) |
+| 7 | `impact(guard: N, inputs: [N])` | For 1, append the values, read and match that many public transcript inputs, and append `None` to the skip list.  For 0, append as many zeros, read no transcript fields or value operands, and append `Some(input count)`. | Convert the guard to a bit, resolve all operands, and expose each operand selected against zero. | [Preprocess](../../zkir/src/ir_vm.rs#L619) · [Synthesis](../../zkir/src/ir_vm.rs#L1249) |
+| 8 | `ec_mul(a: Point, scalar: Scalar, output: Point)` | Multiply by a scalar of the same curve. | Constrain scalar multiplication on the point's curve. | [Curve multiplication](../../zkir/src/ir_instructions/ec_mul.rs) |
+| 9 | `ec_mul_generator(scalar: Scalar, output: Point)` | Multiply the fixed generator of the scalar's curve. | Assign the generator as fixed and constrain scalar multiplication. | [Preprocess](../../zkir/src/ir_vm.rs#L671) · [Synthesis](../../zkir/src/ir_vm.rs#L1461) |
+| 10 | `hash_to_curve(inputs: [N], output: JubjubPoint)` | Apply the pinned Midnight hash-to-Jubjub function. | Constrain its Poseidon-based hash-to-curve contract. | [Preprocess](../../zkir/src/ir_vm.rs#L656) · [Synthesis](../../zkir/src/ir_vm.rs#L1490) |
+| 11 | `into_coordinates(point: Point, outputs: (Base, Base))` | Return affine `x, y`.  Reject a Weierstrass identity. | Extract affine coordinates and constrain a Weierstrass point to be nonidentity. | [Coordinates](../../zkir/src/ir_instructions/into_coordinates.rs) |
+| 12 | `from_coordinates(inputs: (Base, Base), output: Point)` | Build a point from valid affine coordinates of the same field.  Check Edwards subgroup membership.  A Weierstrass identity has no affine representation here. | Constrain point construction from the two assigned coordinates using the curve chip. | [Point construction](../../zkir/src/ir_instructions/from_coordinates.rs) |
+| 13 | `into_bytes32(input: Prime or Edwards Point, output: B₃₂)` † | Apply `ToBytes` and require exactly 32 bytes. | Constrain the same encoding and require width 32. | [Preprocess](../../zkir/src/ir_vm.rs#L702) · [Synthesis](../../zkir/src/ir_vm.rs#L1521) · [Byte encoding](../../zkir/src/ir_instructions/to_bytes.rs) |
+| 14 | `from_bytes32(bytes: B₃₂, type: Prime or Edwards Point, output: type)` † | Require exactly 32 input bytes, then apply `FromBytes`. | Require width 32 and constrain the same reduction or point decoding. | [Preprocess](../../zkir/src/ir_vm.rs#L718) · [Synthesis](../../zkir/src/ir_vm.rs#L1542) · [Byte decoding](../../zkir/src/ir_instructions/from_bytes.rs) |
+| 15 | `reverse_bytes(bytes: Bₙ, output: Bₙ)` † | Reverse bytes, using the same arm as `Reverse`. | Reorder existing byte cells. | [Preprocess](../../zkir/src/ir_vm.rs#L729) · [Synthesis](../../zkir/src/ir_vm.rs#L1554) |
+| 16 | `bytes32_into_low_high(bytes: B₃₂, outputs: (N, N))` † | Return the first 31 bytes packed little-endian, then the last byte. | Convert the last byte to native and pack the other bytes through the native reduction helper with the last byte replaced by zero. | [Preprocess](../../zkir/src/ir_vm.rs#L799) · [Synthesis](../../zkir/src/ir_vm.rs#L1629) |
+| 17 | `bytes32_from_low_high(inputs: (N, N), output: B₃₂)` † | Return the low operand as 31 little-endian bytes followed by the high byte.  Reject low ≥ 2²⁴⁸ or high ≥ 256. | The high operand has a byte range check.  The low operand is decomposed to bytes, with its 32nd byte constrained to zero. | [Preprocess](../../zkir/src/ir_vm.rs#L808) · [Synthesis](../../zkir/src/ir_vm.rs#L1638) |
+| 18 | `div_mod_power_of_two(val: N, bits: u32, outputs: [N])` † | Require two outputs and `bits ≤ 248`.  Return quotient then remainder of ⟦val⟧ divided by 2ᵇⁱᵗˢ. | Split the canonical bit decomposition into low and high parts, and bind high then low.  The producer supplies the width restriction. | [Preprocess](../../zkir/src/ir_vm.rs#L501) · [Synthesis](../../zkir/src/ir_vm.rs#L1404) |
+| 19 | `reconstitute_field(divisor: N, modulus: N, bits: u32, output: N)` † | For `b = bits`, require `1 ≤ b ≤ 248`, ⟦modulus⟧ < 2ᵇ, ⟦divisor⟧ < 2²⁵⁵⁻ᵇ, and ⟦divisor⟧·2ᵇ + ⟦modulus⟧ < the order of `F`.  Return that integer as a field element.  Zero bits fails the high-part bit bound. | Assign the result and split its canonical bits at `b`.  Require the low and high parts to equal the two operands.  This enforces the canonical upper bound and prevents field wraparound. | [Preprocess](../../zkir/src/ir_vm.rs#L518) · [Synthesis](../../zkir/src/ir_vm.rs#L1424) |
+| 20 | `transient_hash(inputs: [N], output: N)` | Apply the pinned transient field hash to the ordered elements. | Constrain the Poseidon hash. | [Preprocess](../../zkir/src/ir_vm.rs#L574) · [Synthesis](../../zkir/src/ir_vm.rs#L1263) |
+| 21 | `persistent_hash(alignment, inputs: [N], output: B₃₂)` | SHA-256 of the byte stream obtained under the alignment.  Reject a failed alignment parse. | Decode alignment-supported byte cells and constrain SHA-256. | [Preprocess](../../zkir/src/ir_vm.rs#L584) · [Synthesis](../../zkir/src/ir_vm.rs#L1273) |
+| 22 | `keccak256(alignment, inputs: [N], output: B₃₂)` | Keccak-256 of the aligned bytes.  Reject a failed alignment parse. | Decode alignment-supported byte cells and constrain Keccak-256. | [Preprocess](../../zkir/src/ir_vm.rs#L589) · [Synthesis](../../zkir/src/ir_vm.rs#L1278) |
+| 23 | `test_eq(a: T, b: T, output: N)` | Return a native bit indicating equality.  Supported same-kind byte strings of different lengths yield zero. | Convert the equality result to native.  Byte strings require identical lengths. | [Equality test](../../zkir/src/ir_instructions/eq.rs) |
+| 24 | `add(a: T, b: T, output: T)` | Add two of the same prime-field type or two points of the same curve. | Constrain the field or group addition using the corresponding chip. | [Addition](../../zkir/src/ir_instructions/add.rs) |
+| 25 | `mul(a: Prime, b: Prime, output: Prime)` | Multiply two elements of the same field. | Constrain multiplication in that field. | [Multiplication](../../zkir/src/ir_instructions/mul.rs) |
+| 26 | `neg(a: T, output: T)` | Take the additive inverse for a field element or point, or complement a `Bool`. | Constrain the inverse for the appropriate group or field, or the Boolean complement. | [Negation](../../zkir/src/ir_instructions/neg.rs) |
+| 27 | `inv(a: Prime, output: Prime)` | Compute the multiplicative inverse in the operand type.  Zero fails. | Enforce inversion through the field chip. | [Inversion](../../zkir/src/ir_instructions/inv.rs) |
+| 28 | `not(a: N, output: N)` | Require a native bit and return its complement. | Constrain conversion to a bit and expose the complement as native. | [Preprocess](../../zkir/src/ir_vm.rs#L409) · [Synthesis](../../zkir/src/ir_vm.rs#L1337) |
+| 29 | `less_than(a: N, b: N, bits: u32, output: N)` | Require `bits < 255` and both representatives below 2ᵇⁱᵗˢ.  Return a native bit for the unsigned comparison. | Use effective width `max(bits + bits mod 2, 4)`.  The production gadget caps that width at 253.  Requests for 253 or 254 round to 254 and can panic during synthesis.  Exact replay requires the operands to fit the requested width.  [Width divergence](zkir-v4-divergences.md#1-preprocessing-accepts-two-comparison-widths-that-synthesis-cannot-use) | [Preprocess](../../zkir/src/ir_vm.rs#L560) · [Synthesis](../../zkir/src/ir_vm.rs#L1360) |
+| 30 | `jubjub_scalar_from_native(native: N, output: JubjubScalar)` | Reduce the canonical integer modulo the Jubjub scalar order. | Constrain the same remainder using big-integer division and assign the Jubjub scalar. | [Reduction](../../zkir/src/ir_instructions/encode.rs#L273) · [Preprocess](../../zkir/src/ir_vm.rs#L569) · [Synthesis](../../zkir/src/ir_vm.rs#L1371) |
+| 31 | `public_input(guard?: N, type: IrType, output: type)` | Read from `public_transcript_outputs` if active.  Otherwise use the typed default. | Assign the free typed value. | [Preprocess](../../zkir/src/ir_vm.rs#L449) · [Synthesis](../../zkir/src/ir_vm.rs#L1379) |
+| 32 | `private_input(guard?: N, type: IrType, output: type)` | Read from `private_transcript` if active.  Otherwise use the typed default. | Assign the free typed value. | [Preprocess](../../zkir/src/ir_vm.rs#L468) · [Synthesis](../../zkir/src/ir_vm.rs#L1384) |
+| 33 | `output(vals: [T])` | Check arity and exact types against the return signature, then append the typed values. | Check the same signature and save the values for optional commitment encoding. | [Preprocess](../../zkir/src/ir_vm.rs#L865) · [Synthesis](../../zkir/src/ir_vm.rs#L1706) |
+
+† Deprecated in the pinned Rust source.  The runtime dispatch for `IntoBytes32` and `FromBytes32` uses the common byte conversion helpers and checks width 32, which admits the two Edwards point types.  `Bytes32FromLowHigh` has a documented native/native signature.  Some additional 32-byte encodable types can reach its shared helper through the low operand, and preprocessing also applies the shared helper to the high operand.  Synthesis explicitly requires a native high operand.  The tables use the documented native/native signature for correspondence.
+
+### 4.2 Byte, Boolean and recursive instructions
+
+| No. | JSON operation and signature | Preprocessing and rejection | Synthesis contract | Rust source |
+| ---: | --- | --- | --- | --- |
+| 34 | `slice(bytes: Bₙ, start: u32, len: u32, output: Bₗₑₙ)` | Select bytes `[start, start + len)`.  Require `len ≥ 1`, no endpoint overflow and an endpoint at most `n`. | Reference the selected cells in order. | [Preprocess](../../zkir/src/ir_vm.rs#L737) · [Synthesis](../../zkir/src/ir_vm.rs#L1562) |
+| 35 | `nth(bytes: Bₙ, index: u32, output: Byte)` | Return the byte at the zero-based index.  Require `index < n`. | Reference the corresponding byte cell. | [Preprocess](../../zkir/src/ir_vm.rs#L822) · [Synthesis](../../zkir/src/ir_vm.rs#L1649) |
+| 36 | `concat(inputs: [Byte or Bₙ], output: Bₘ)` | Concatenate in operand order, with a `Byte` contributing one byte.  Require `1 ≤ m ≤ 2²⁴` for the resulting length. | Concatenate the byte cell lists. | [Preprocess](../../zkir/src/ir_vm.rs#L834) · [Synthesis](../../zkir/src/ir_vm.rs#L1669) |
+| 37 | `load_constant(type: IrType, encoding: [N], output: type)` | Decode the canonical typed encoding.  Reject an encoding of the wrong width or value. | Decode at synthesis and assign the value as fixed data. | [Preprocess](../../zkir/src/ir_vm.rs#L857) · [Synthesis](../../zkir/src/ir_vm.rs#L1696) · [Fixed assignment](../../zkir/src/ir_instructions/assign_constant.rs) |
+| 38 | `sha512(alignment, inputs: [N], output: B₆₄)` | SHA-512 of the aligned bytes.  Reject a failed alignment parse. | Decode alignment-supported byte cells and constrain SHA-512. | [Preprocess](../../zkir/src/ir_vm.rs#L594) · [Synthesis](../../zkir/src/ir_vm.rs#L1283) |
+| 39 | `and(inputs: [Bool], output: Bool)` | Require a nonempty list of typed Booleans and compute its conjunction. | Constrain the conjunction on assigned bits. | [Preprocess](../../zkir/src/ir_vm.rs#L413) · [Synthesis](../../zkir/src/ir_vm.rs#L1345) |
+| 40 | `or(inputs: [Bool], output: Bool)` | Require a nonempty list of typed Booleans and compute its disjunction. | Constrain the disjunction on assigned bits. | [Preprocess](../../zkir/src/ir_vm.rs#L417) · [Synthesis](../../zkir/src/ir_vm.rs#L1350) |
+| 41 | `xor(inputs: [Bool], output: Bool)` | Require a nonempty list of typed Booleans and return true for an odd number of true inputs. | Constrain exclusive-or on the assigned bits. | [Preprocess](../../zkir/src/ir_vm.rs#L421) · [Synthesis](../../zkir/src/ir_vm.rs#L1355) |
+| 42 | `to_bytes(input: Prime or Point, output: B₃₂ or B₃₃)` | Apply the byte representation in [§2.2](#22-byte-conversion).  Output width is 33 for the Weierstrass points and 32 otherwise. | Constrain canonical field decomposition or point compression. | [Byte encoding](../../zkir/src/ir_instructions/to_bytes.rs) |
+| 43 | `from_bytes(bytes: Bₙ, type: Prime or Point, output: type)` | Reduce to the specified prime field or decode a canonical compressed point, as in [§2.2](#22-byte-conversion). | Constrain reduction, or assign a typed point and assert that compressing it reproduces the bytes. | [Byte decoding](../../zkir/src/ir_instructions/from_bytes.rs) |
+| 44 | `reverse(bytes: Bₙ, output: Bₙ)` | Reverse the byte order. | Reorder existing byte cells. | [Preprocess](../../zkir/src/ir_vm.rs#L729) · [Synthesis](../../zkir/src/ir_vm.rs#L1554) |
+| 45 | `bytes_into_natives(bytes: Bₙ, outputs: [N])` | Pack bytes as in [§2.1](#21-typed-encoding).  Require ⌈n/31⌉ outputs. | Constrain the same packing, using direct conversion for a one-byte chunk. | [Preprocess](../../zkir/src/ir_vm.rs#L756) · [Synthesis](../../zkir/src/ir_vm.rs#L1589) · [Encode](../../zkir/src/ir_instructions/encode.rs) |
+| 46 | `bytes_from_natives(inputs: [N], len: u32, output: Bₗₑₙ)` | Require `1 ≤ len ≤ 2²⁴`, exactly ⌈len/31⌉ operands and each integer below 256ʳ for its own chunk width `r`. | Decompose each operand into exactly its chunk width, enforcing its bound. | [Preprocess](../../zkir/src/ir_vm.rs#L777) · [Synthesis](../../zkir/src/ir_vm.rs#L1610) |
+| 47 | `prepare_verification(guard: N, vk_hash: hex, instance: [N], proof: Identifier, output: Accumulator)` | With resolved operands and key, return the trivial accumulator for 0.  For 1, parse the key and prepare the inner verification, resolving fixed bases and collapsing the accumulator. | Parse the key, construct the verifier gadget, constrain the guard as a bit, scale by the guard, and collapse. | [Preparation](../../zkir/src/ir_instructions/prepare_verification.rs) |
+| 48 | `inner_proof(guard: N, output: Identifier)` | Consume one byte blob.  Bind the blob for 1 and the empty blob for 0. | Bind the witness slot with a free byte witness.  The preparation instruction constrains the shared guard. | [VM](../../zkir/src/ir_vm.rs) |
+| 49 | `accumulate(inputs: [Accumulator], output: Accumulator)` | With at least two operands, fold under the Poseidon-based accumulator contract, then collapse. | Require collapsed operands and constrain the same fold and collapse. | [Accumulation](../../zkir/src/ir_instructions/accumulate.rs) |
+| 50 | `verify_accumulator(input: Accumulator)` | Append its encoded fields to the accumulator block. | Check the collapsed representation and expose its fields. | [Preprocess](../../zkir/src/ir_vm.rs#L921) · [Synthesis](../../zkir/src/ir_vm.rs#L1777) · [Accumulation](../../zkir/src/ir_instructions/accumulate.rs) |
+
+### 4.3 Type support
+
+Each entry gives the shared preprocessing and synthesis domain.  The last column records additional preprocessing behavior where their domains differ.  These restrictions apply regardless of whether an operand's current value would allow an operation to short-circuit.
+
+| Operation | Common domain | Additional behavior |
+| --- | --- | --- |
+| `Encode` | All sixteen type constructors | — |
+| `Copy` | Every type except `Accumulator` | — |
+| `Add` | Matching prime-field values or matching points | — |
+| `Mul`, `Inv` | Prime-field values, with matching types for multiplication | — |
+| `Neg` | Prime-field values, points and `Bool` | — |
+| `TestEq` | Matching prime-field values, matching points, `Bool`, `Byte`, or two `Bytes` of equal length | Preprocessing also compares unequal byte lengths and returns false. |
+| `ConstrainEq` | Same supported pairs as `TestEq` | Preprocessing also handles equality of accumulators. |
+| `CondSelect` | Matching prime-field values, matching points, `Bool` and `Byte` | Preprocessing also selects on same-length byte strings and accumulators. |
+| `And`, `Or`, `Xor` | Nonempty lists of `Bool` | — |
+| `Assert`, `Not`, guards and selectors | `Native` bits | `Assert` requires 1 off-circuit and constrains nonzero in-circuit.  Transcript-read guards are preprocessing bookkeeping. |
+| `EcMul`, `EcMulGenerator` | All four curves, each with its own scalar type | — |
+| Coordinate operations | All four curves, each with its own base type | Weierstrass identities cannot be converted to or from affine coordinates. |
+| `ToBytes`, `FromBytes` | All prime fields and all four point types | The point length and compressed encoding rules apply in both passes. |
+| `Slice`, `Nth`, `Reverse`, `BytesIntoNatives` | `Bytes(n)` | These operations require a byte string even where the type pass can infer a byte length for a `Byte`. |
+| `Concat` | `Byte` and `Bytes(n)` in any order | Result must contain at least one byte. |
+
+### 4.4 Aligned byte hashes
+
+`PersistentHash`, `Keccak256`, and `Sha512` use an explicit ledger field-aligned binary (FAB) descriptor to translate native elements into the bytes to hash.  This differs from the typed byte packing in [§2.1](#21-typed-encoding).  Preprocessing parses the field list with `Alignment::parse_field_repr` and uses the value's FAB binary representation.  Synthesis implements field and byte atoms.  A field atom consumes one field and emits its little-endian bytes.  A byte atom emitting `n = 31q + r` bytes consumes an initial partial limb when `r > 0`, then `q` full limbs.  It emits the full limbs in reverse operand order, with each limb little-endian, then emits the partial limb in little-endian order.  Byte decomposition enforces each limb's specified width.  Synthesis discards the remaining input slice after visiting the descriptor, so the producer supplies exactly the required field count.  Alignment options and compression atoms fail in synthesis.  The common fragment uses field and byte atoms with a matching field vector.  [FAB synthesis](../../zkir/src/ir_vm.rs#L130) · [FAB preprocessing](../../zkir/src/ir_vm.rs#L588) · [Pinned FAB definitions](https://github.com/midnightntwrk/midnight-ledger/tree/9ec7289eb592ef4d2f38d12077a09dceea1af428/base-crypto/src/fab)
+
+For example, this JSON instruction hashes one 32-byte FAB atom.  Its first operand is the one-byte partial limb (`1f`).  Its second is the full 31-byte limb (`00` through `1e` in little-endian byte order).
+
+```json
+{
+  "op": "persistent_hash",
+  "alignment": [{"tag": "atom", "value": {"tag": "bytes", "length": 32}}],
+  "inputs": ["0x1f", "0x000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e"],
+  "output": "%digest"
+}
+```
+
+The SHA-256 input, in hex, is `000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f`.  The full limb comes first in the byte stream and the partial limb comes last.  The resulting `Bytes(32)` digest is `630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd`.  For the same byte string the typed encoding in §2.1 puts the full limb first in the *field vector*.  [FAB byte reconstruction](https://github.com/midnightntwrk/midnight-ledger/blob/9ec7289eb592ef4d2f38d12077a09dceea1af428/transient-crypto/src/repr.rs#L133)
+
+## 5. Fixed-key recursive verification
+
+### 5.1 Source validation and witness slots
+
+Before either pass, scan the instructions for proof bindings.  An `InnerProof` introduces a proof name that must be fresh in the proof store.  A `PrepareVerification` consumes a preceding binding, exactly once, and its guard must be the same parsed operand as that of the binding.  Two different variable names with equal runtime values do not satisfy this rule.  Equivalent spellings of a field immediate parse to the same operand.  For a variable guard, the separate producer check in §1 also requires a previously bound native value and single assignment.  The final set of pending proof bindings must be empty.  A proof name never supplies an ordinary operand value.
+
+Independently index `inner_vks` by SHA-256 of the complete bytes in each entry.  A duplicate digest is rejected.  The digest in every preparation must occur in this map.  Every table entry must be referenced by at least one preparation, regardless of its guard, and multiple preparations can reference one key.  The bytes are from `MidnightVK<KZG>::write` in `SerdeFormat::Processed`.  The lookup performs the digest checks even for an inactive preparation.  The inactive off-circuit helper can return before parsing the blob, whereas synthesis always parses the key and constructs the gadget.  A key that is merely indexed by digest can therefore pass an inactive preprocessing run and fail synthesis.  [Binding and key validation](../../zkir/src/ir_instructions/prepare_verification.rs)
+
+Each `InnerProof` consumes one slot of `inner_proofs` in instruction order.  A missing slot or any surplus slot rejects the preimage.  For the honest witness, preprocessing copies the active bytes into the proof store and witness slot, and stores the empty blob in both places for an inactive slot.  Synthesis takes the bytes of each supplied slot in order.  An independently supplied witness can therefore carry nonempty bytes in a disabled slot.  Exact replay (§8) requires that slot to contain the empty blob.  Without this convention, changing only the discarded inactive bytes leaves the processed witness unchanged.  [Proof witness consumption](../../zkir/src/ir_vm.rs#L915) · [Disabled-slot example](../src/zkir-v4/ReverseBoundaryExamples.agda) · [Witness tests](../../zkir/tests/inner_witnesses.rs)
+
+### 5.2 Preparation, folding and exposure
+
+For an active `PrepareVerification`, interpret the supplied blob using the inner Poseidon circuit transcript.  Public instances use one empty column and one column containing `instance`, with no committed instances.  The instruction's instance contains the complete native-field vector expected by the pinned inner verifying key, including any fields binding accumulators carried by that inner relation.  The resulting PLONK KZG opening equation is represented as two multiscalar multiplications.  Resolve fixed bases from the key and collapse to a single point with scalar one per side.  Synthesis assigns the key's circuit data and fixed bases, prepares the opening equation, and scales by the Boolean guard before collapsing.  A zero guard yields the collapsed pair `(G1 identity, G1 identity)`, with scalar one on each side.  To encode it, let `[a, b]` be the G1 base-field encoding of coordinate zero in §2.1.  Each side contributes `[a, b, a, b, 1, 1]`, ending with the identity flag and unit scalar.  The source still supplies the expected instance shape and a readable key.  [Preparation](../../zkir/src/ir_instructions/prepare_verification.rs) · [Recursive proof tests](../../zkir/tests/verify_proof_e2e.rs)
+
+The accumulator lifecycle is a static use check on names.  Producing an accumulator makes it pending.  Producers are a declared `Accumulator` input, `PublicInput`, `PrivateInput` or `LoadConstant` of type `Accumulator`, a preparation, and a fold.  A fold consumes its inputs left to right before introducing its output.  An exposure consumes its single operand.  Each consuming operand must name a pending accumulator.  An accumulator name may be introduced only once, and the pending set must be empty after the walk.  `Encode` leaves the pending set unchanged, and `Output` also leaves it unchanged.  `Copy` cannot take an accumulator.  The source's single-assignment discipline also excludes rebinding these names through ordinary value instructions.
+
+`Accumulate` uses the ordered public-input encodings of at least two collapsed accumulators in the pinned Poseidon folding algorithm, then collapses the result.  The pairing equation for the result follows from valid input equations.  A successful result pairing warrants validity of the inputs under the folding soundness assumption.  `VerifyAccumulator` exposes one collapsed accumulator's encoded fields in instruction order for later verification.  Validation requires every produced accumulator to reach an exposure, directly or through folds.  For a nested relation with carried accumulators, the producer must explicitly bind their encoded fields into the inner instance and explicitly fold or expose the corresponding accumulator values.  Preparation by itself defers the inner proof's own opening equation.  [Accumulator lifecycle and folding](../../zkir/src/ir_instructions/accumulate.rs) · [Nested proof use](../../zkir/tests/verify_proof_e2e.rs)
+
+## 6. Proving and verification
+
+Let `A = [a₀, …, aₖ₋₁]` be the accumulators in exposure order, and let `I` be the impact fields in instruction and operand order, including the zeros for inactive impacts.  The interface uses the following vectors.
+
+| Value | Layout |
+| --- | --- |
+| Returned statement | `[binding_input] ++ [commitment if enabled] ++ I` |
+| Full circuit public input | `encode(a₀) ++ … ++ encode(aₖ₋₁) ++ returned_statement` |
+| Returned skip list | One entry per `Impact`, in instruction order.  `None` for active impacts and `Some(operand count)` for inactive impacts. |
+| Returned proof | `Proof { bytes, accumulators: A }`, with `bytes` the outer proof bytes |
+
+The accumulator block occupies `12k` field elements.  Exposure can occur before, between, or after impacts, and the accumulator block always precedes the entire statement.  Declared typed returns and the inner proof witness blobs have no separate fields in this interface.  To include information from a return in the external statement, the producer must also expose it through an impact or the communications commitment according to the intended statement.  Skips are proving and checking metadata.  They are not inputs to ledger verification.
+
+Key generation binds `k`, the number of `VerifyAccumulator` instructions, in the ledger verifier key.  Proving runs preprocessing, generates the outer KZG PLONK proof over the full circuit input using the ledger Blake2b transcript, decodes the completed leading block into `A`, and returns the split above.  The ledger verifier checks the accumulator count against the key, reconstructs the full input from the proof's accumulators and caller-supplied statement, verifies the outer proof bytes, then checks the deferred KZG pairing equation for every carried accumulator against the verifier parameters.  A proof can pass preprocessing and produce valid outer proof bytes yet fail at the last step.  Active inner proofs use the Poseidon transcript expected by the preparation gadget.  [Proving and key generation](../../zkir/src/ir.rs#L97) · [Ledger verification](https://github.com/midnightntwrk/midnight-ledger/blob/9ec7289eb592ef4d2f38d12077a09dceea1af428/transient-crypto/src/proofs.rs#L875-L905)
+
+## 7. Examples
+
+The Rust reference tests load the JSON for all four examples.  For §7.1, `byte_packing` runs preprocessing and checks the packed value, public fields and skip list.  In Agda the same source belongs to the static replay fragment, and `PackingRoundTrip.round-trip` applies both correspondence theorems to its successful run.  [Worked Agda proof](../src/zkir-v4/CorrespondenceExamples.agda)
+
+For §§7.2 and 7.3, the release test `verify_reference_proofs` generates an outer key pair for each source, proves each at both guard values, compares the returned statement and verifies the result with the ledger verifier.  Both sources bind an inner proof under the variable `%guard`, which places them outside the literal-one proof-slot rule of the static fragment even in a run with guard one.  The Agda theorem for such a witness is `producer-extract`, with the local replay premises in §8.  [Executable examples](../../zkir/src/spec_examples.rs) · [Reproduction commands](zkir-v4-plan.md)
+
+### 7.1 Byte packing at 32 bytes
+
+This source assembles 31 zero bytes followed by byte 42.  It returns the byte string and exposes its two packed fields.  The raw inputs and the two typed-read transcripts are empty.  Use binding input 99, public transcript inputs `[0, 42]`, and no commitment or proof witnesses.  The return is `Bytes(32)`, the full circuit input and external statement each equal `[99, 0, 42]`, and the skip list is `[None]`.
+
+```json
+{
+  "version": {"major": 4, "minor": 0},
+  "inputs": [],
+  "outputs": ["Bytes<32>"],
+  "do_communications_commitment": false,
+  "instructions": [
+    {"op": "load_constant", "type": "Bytes<31>", "encoding": ["0x00"], "output": "%prefix"},
+    {"op": "load_constant", "type": "Byte", "encoding": ["0x2a"], "output": "%last"},
+    {"op": "concat", "inputs": ["%prefix", "%last"], "output": "%bytes"},
+    {"op": "bytes_into_natives", "bytes": "%bytes", "outputs": ["%lo", "%hi"]},
+    {"op": "bytes_from_natives", "inputs": ["%lo", "%hi"], "len": 32, "output": "%roundtrip"},
+    {"op": "constrain_eq", "a": "%bytes", "b": "%roundtrip"},
+    {"op": "impact", "guard": "0x01", "inputs": ["%lo", "%hi"]},
+    {"op": "output", "vals": ["%roundtrip"]}
+  ]
+}
+```
+
+For this length `BytesFromNatives` accepts `[2²⁴⁸−1, 255]` and rejects `[2²⁴⁸, 0]` and `[0, 256]`.  A valid `Bytes(31)` instead uses precisely one limb.  Calling `TestEq` on `%prefix` and `%bytes` would return zero in preprocessing and fail synthesis, because the two byte lengths differ.  [Byte conformance tests](../../zkir/tests/typed_outputs/conformance.rs) · [Rust VM](../../zkir/src/ir_vm.rs)
+
+### 7.2 Fixed key, one preparation
+
+Generate a key and a Poseidon-transcript proof of the instance `[123]` using the `SingleScalarRelation` fixture.  Let `B` be its processed verifying-key bytes and `p` its proof bytes.  The two substitutions for the source below are the byte array `B` in place of `[0]` and the hex SHA-256 digest of `B` in place of the digest of `[0]`.  The one-byte placeholder key is valid JSON and needs to be replaced before synthesis.  `0x7b` denotes the native element 123.  This is the same procedure for both guard values and uses one outer key pair.  [Scalar proof fixture](../../zkir/tests/common/verify_proof.rs#L255) · [Shared-guard verification test](../../zkir/tests/verify_proof_e2e.rs#L355)
+
+```json
+{
+  "version": {"major": 4, "minor": 0},
+  "inputs": [{"name": "%guard", "type": "Scalar<BLS12-381>"}],
+  "outputs": [],
+  "do_communications_commitment": false,
+  "inner_vks": [[0]],
+  "instructions": [
+    {"op": "inner_proof", "guard": "%guard", "output": "%p"},
+    {"op": "prepare_verification", "guard": "%guard", "vk_hash": "0x6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+     "instance": ["0x7b"], "proof": "%p", "output": "%a"},
+    {"op": "verify_accumulator", "input": "%a"}
+  ]
+}
+```
+
+Use binding input 99, the single native guard as the raw input, and empty field transcripts.  With guard one, provide `Direct(p)` and expect the prepared accumulator `a`.  With guard zero, provide one slot such as `Direct([])` and expect the trivial accumulator.  In both cases the statement is `[99]`, the skip list is empty, and the proof carries one accumulator.  The full circuit input is that accumulator's twelve fields followed by 99.  Either guard value requires exactly one proof slot and the same key table.  Appending a spare slot, omitting the slot, omitting or duplicating the key, adding an unused key, changing only one guard operand, or deleting or duplicating the exposure violates the corresponding validation or exhaustion rule.  [Witness checks](../../zkir/tests/inner_witnesses.rs) · [Key and accumulator checks](../../zkir/tests/verify_proof.rs)
+
+### 7.3 Fold with interleaved impacts
+
+Use the same processed key and digest substitutions and the same instance fixture.  Both preparations refer to one table entry.  The first preparation is active and uses `Direct(p)`.  The second receives `Direct(p)` when `%guard = 1` and `Direct([])` when `%guard = 0`.  Both proof slots are always present.  Use binding input 99, no commitment, the guard as the single declared input, and empty typed-read transcripts.
+
+```json
+{
+  "version": {"major": 4, "minor": 0},
+  "inputs": [{"name": "%guard", "type": "Scalar<BLS12-381>"}],
+  "outputs": [],
+  "do_communications_commitment": false,
+  "inner_vks": [[0]],
+  "instructions": [
+    {"op": "inner_proof", "guard": "0x01", "output": "%p"},
+    {"op": "prepare_verification", "guard": "0x01", "vk_hash": "0x6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+     "instance": ["0x7b"], "proof": "%p", "output": "%a"},
+    {"op": "impact", "guard": "0x01", "inputs": ["0x2a"]},
+    {"op": "inner_proof", "guard": "%guard", "output": "%q"},
+    {"op": "prepare_verification", "guard": "%guard", "vk_hash": "0x6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+     "instance": ["0x7b"], "proof": "%q", "output": "%b"},
+    {"op": "accumulate", "inputs": ["%a", "%b"], "output": "%c"},
+    {"op": "verify_accumulator", "input": "%c"},
+    {"op": "impact", "guard": "%guard", "inputs": ["0x07", "0x08"]}
+  ]
+}
+```
+
+Let `a` be the active preparation and `t` the trivial accumulator.  For guard one, public transcript inputs are `[42, 7, 8]`, the statement is `[99, 42, 7, 8]`, and the skip list is `[None, None]`.  The proof is `{bytes: outer_proof_bytes, accumulators: [fold(a, a)]}`.  For guard zero, public transcript inputs are `[42]`, the statement is `[99, 42, 0, 0]`, and the skip list is `[None, Some(2)]`.  The proof is `{bytes: outer_proof_bytes, accumulators: [fold(a, t)]}`.  The fold is ordered and each proof has one exposure despite the two preparations.  For either guard the 16-field circuit input is the encoding of the fold followed by the four statement fields.  [Folding](../../zkir/src/ir_instructions/accumulate.rs) · [Impact ordering test](../../zkir/tests/verify_proof_e2e.rs#L396)
+
+### 7.4 A hash preimage and its public nullifier
+
+A contract reads two private native fields `x, r` and a native field `h` from the public transcript.  It checks `H(x, r) = h` and publishes the nullifier `n = H(x)`, a public identifier that a caller can use to detect repeat use of the same secret.  Here `H` is the Poseidon hash used by `TransientHash`.  The question for a verifier is whether the public statement binds that nullifier to a particular digest `h`.
+
+```json
+{
+  "version": {"major": 4, "minor": 0},
+  "inputs": [], "outputs": ["Scalar<BLS12-381>"],
+  "do_communications_commitment": false,
+  "instructions": [
+    {"op": "private_input", "type": "Scalar<BLS12-381>", "output": "%x"},
+    {"op": "private_input", "type": "Scalar<BLS12-381>", "output": "%r"},
+    {"op": "transient_hash", "inputs": ["%x", "%r"], "output": "%hc"},
+    {"op": "public_input", "type": "Scalar<BLS12-381>", "output": "%h"},
+    {"op": "constrain_eq", "a": "%hc", "b": "%h"},
+    {"op": "transient_hash", "inputs": ["%x"], "output": "%n"},
+    {"op": "impact", "guard": "0x01", "inputs": ["%n"]},
+    {"op": "output", "vals": ["%n"]}
+  ]
+}
+```
+
+Take binding input `b`, private transcript `[x, r]`, public transcript outputs `[h]`, and public transcript inputs `[n]`.  The declared input vector and inner-proof stream are empty.  The run starts with statement `[b]`.
+
+| Instruction | VM action | Circuit relation |
+| --- | --- | --- |
+| 1. First private read | Consume `x` and bind `%x`. | Assign a native witness cell. |
+| 2. Second private read | Consume `r` and bind `%r`. | Assign a native witness cell. |
+| 3. First hash | Bind `%hc = H(x, r)`. | Constrain the hash result to the two input cells. |
+| 4. Public read | Consume `h` and bind `%h`. | Assign a native witness cell. |
+| 5. Equality | Require `%hc = %h`. | Constrain the two cells to be equal. |
+| 6. Second hash | Bind `%n = H(x)`. | Constrain the nullifier cell to the hash of `%x`. |
+| 7. Impact | Match and consume `n`, append it to the statement, and record `None` in the skip list. | The fixed guard is one, so the selected public field equals `%n`. |
+| 8. Output | Append the native `%n` to the declared returns. | Check its type.  With commitment disabled the return adds no public field. |
+
+All streams are exhausted.  The full instance and external statement are both `[b, n]`, and the proof carries no accumulators.  Given these public fields, the circuit requires witnesses `x, r, h` such that `n = H(x)` and `h = H(x, r)`.  Since `h` is existential, this proves knowledge of a preimage of `n` under the backend knowledge assumption.  Binding the proof to a particular caller-supplied digest would require exposing `h` as well, for example in the same `Impact`.  The return value alone has no such effect.  The executable example uses `x = 7`, `r = 11` and `b = 99`.  [Example test](../../zkir/src/spec_examples.rs)
+
+## 8. Correspondence and trust assumptions
+
+Fix a source `S`.  Write `run(S, P) = Σ` for successful preprocessing of preimage `P`, `stmt(Σ)` for the external statement, and `π(Σ)` for the full instance including the accumulator prefix.  The labels P1–P10 identify the corresponding questions in the v3 specification.  The hypotheses and conclusions below are for IR 4.0.  For example, §7.2 has statement `[99]` for either guard value, while the guard selects which accumulator to expose.  [Two execution passes](#3-two-execution-passes) · [Verification interface](#6-proving-and-verification)
+
+### 8.1 Operational properties
+
+| Property | Statement and proof status |
+| --- | --- |
+| P1. Consumption | If `run(S, P) = Σ`, all four streams are exhausted, and any enabled commitment check passed.  `preprocess-inversion` recovers those facts and the trace of executed instructions. |
+| P2. Growth | On every successful VM trace the external statement and accumulator block each grow by appending fields.  This is a prefix property of each block individually.  A later exposure inserts fields before the statement in the assembled instance.  On a typed producer trace, previously bound values keep their values.  The proofs are `run-prefixes` and `trace-extends`.  For an accepted run, `preprocess-exposure` counts carried accumulators and `preprocess-full-inputs` gives the assembled instance. |
+| P3. Determinism | For fixed `S` and `P`, any two successful final states are equal.  `interprets-deterministically` proves this for the partial interpreter. |
+| P4. Store typing | At each step of a successful producer trace, every name in the inferred type environment is bound to a value of the inferred type.  `trace-store` constructs the typed trace and records the writes at each step.  V3 also states that every name in memory belongs to the environment.  That exact-domain corollary is not stated as a v4 theorem. |
+
+[Interpreter properties](../src/zkir-v4/SemanticsProperties.agda) · [Typed traces and preservation](../src/zkir-v4/ProducerMemory.agda) · [Store invariant](../src/zkir-v4/ProducerStore.agda)
+
+### 8.2 Producer obligations and faithfulness
+
+**P5, from a run to a witness**.  For a producer source, if `run(S, P) = Σ`, the forward preparation contract holds and each primitive call meets its forward conditions, then `C(S; π(Σ), honest-witness(P, Σ))` holds in the model.  The Agda theorem is `producer-forward`.  Acceptance by `producer?` supplies single assignment, scope, typing, bounds and instruction arities.  These checks ensure that a value retrieved from the final store still agrees with the value bound earlier in the run.  Each aligned hash must agree across the two primitive implementations on its actual operands.  Each preparation requires a compatible key, instance, proof and guard.  An active preparation parses the key during preprocessing.  An inactive preparation still needs a key that the circuit can parse.  [Producer correspondence](../src/zkir-v4/ProducerCorrespondence.agda) · [Primitive domains](../src/zkir-v4/ProducerSupport.agda)
+
+**P5, from a witness to a run**.  Given a satisfying witness, the reverse theorem constructs a preimage whose successful run reproduces the modeled circuit state, including both public blocks.  Ordinary circuit satisfaction supplies the initialization, successful instruction steps and final instance check.  Producer acceptance supplies the admissible source widths, valid read types and stable declared inputs.  Both extraction theorems assume the canonical codec laws and the backward fixed-key preparation contract.  The latter says that a successful circuit preparation with a parsed key produces the corresponding active VM result, or the trivial accumulator when disabled.  In addition, exact replay needs the following conditions at the instructions executed by the witness.
+
+* The native field value accepted by a successful `Assert` is one.  The circuit tests for a nonzero value.
+* The operands of a successful `LessThan` fit the requested width.  The circuit checks the padded width.  When the two widths agree, circuit satisfaction proves the required bounds.
+* Each transcript-read guard resolves to a Boolean.  For an inactive read, the witness cell holds the VM default of its declared type.  Each inner-proof guard likewise resolves to a Boolean, and an inactive circuit slot contains the empty blob used by the VM.
+* The aligned hash primitives agree on the resolved operand fields.
+
+`producer-extract` takes these local conditions for the particular satisfying witness.  For a producer source in `ReplayFragment.Fragment`, `fragment-extract` derives them for every satisfying witness from the source conditions.  The fragment admits unguarded or literal-one transcript reads, literal-one proof slots and assertions, and comparisons whose padded width equals the requested width.  For each aligned hash, the two primitives must agree for every operand vector at the declared alignment.  The remaining instructions, including guarded impacts, fixed-key preparation, folding and exposure, need no extra fragment restriction.  A source-specific proof can use facts established by surrounding instructions to discharge the same premises outside this fragment.  [Residual conditions](../src/zkir-v4/ProducerResiduals.agda) · [Source fragment](../src/zkir-v4/ReplayFragment.agda) · [Disabled-read and proof-slot examples](../src/zkir-v4/ReverseBoundaryExamples.agda)
+
+**Honest runs and witness shape**.  For a successful producer run with the forward primitive conditions, the forward proof derives the per-step conditions for its honest witness from the typed trace.  On the static replay fragment the reverse conditions hold for every satisfying witness, including that honest witness.  For sources outside the fragment, a blanket v3-style witness-shape result for all honest runs remains open at that generality.  Applying the reverse theorem there requires the local replay premises.  [Honest-witness construction](../src/zkir-v4/ProducerForward.agda) · [Source-wide and local hypotheses](../src/zkir-v4/ProducerCorrespondence.agda)
+
+**Extraction and uniqueness**.  Reconstruct declared inputs by encoding their assigned values, active transcript reads by encoding the assigned values in instruction order, and active impact operands from the public input selections.  Reconstruct proof slots in instruction order from active blobs and empty inactive entries.  Recover the commitment pair when enabled and use the same binding input.  If two accepted preimages give the same honest witness and each satisfies the input-agreement and per-step hypotheses of `HonestExplanation`, their canonical representatives agree under the codec and preparation laws.  Canonicalization empties inactive proof slots and drops a disabled commitment pair.  Key location is external to the relation.  [Uniqueness theorem](../src/zkir-v4/StatementUniqueness.agda)
+
+### 8.3 Protocol guarantees
+
+Fix the verifying key generated for `S` and its verifier parameters.  Write `s` for the external statement.  Ledger acceptance includes the count check, outer verification and every deferred pairing.
+
+| Property | Guarantee and hypotheses |
+| --- | --- |
+| P6. Proving completeness | Given the forward premises of P5, backend completeness for this circuit, and a valid pairing for every accumulator exposed by the run, there exists a proof the ledger accepts for `stmt(Σ)`.  Agda proves this conditional result as `complete-from-producer`. |
+| P7. Statement soundness | For a producer source in the replay fragment, an accepted proof for `s` implies a preimage `P` with `run(S, P) = Σ` and `stmt(Σ) = s`.  This assumes the codec laws, backward preparation contract, and extraction of a satisfying witness bound to the **full** instance by the outer backend.  `sound-on-fragment` proves the implication.  `sound-with-residuals` gives it outside the fragment when the local premises hold for every satisfying witness of the source. |
+| P8. Knowledge soundness | Given the backend's extracted satisfying witness, the circuit extractor computes an explaining preimage under P7's conditions.  Efficient extraction against a probabilistic prover is a cryptographic assumption on the backend.  Agda supplies the witness-to-preimage function and proves its correctness under those conditions. |
+| P9. Zero-knowledge | Under the outer proof system's zero-knowledge guarantee, the proof hides witness data beyond the public instance.  The statement and all carried accumulator fields are disclosed.  The cryptographic hiding guarantee is external to the model. |
+| P10. Communications binding | When enabled, both passes check the commitment to the ordered, encoded inputs and returns with the supplied randomness.  Single assignment and canonical encoding identify the two messages.  Binding that public commitment to one message relies on the cryptographic binding of the Poseidon construction.  Its position is second in the external statement, after the accumulator prefix in the full instance. |
+
+[Protocol theorems](../src/zkir-v4/ProducerCorrespondence.agda) · [Verifier acceptance](../src/zkir-v4/Protocol.agda) · [Commitment inputs](../src/zkir-v4/CommitmentInputs.agda)
+
+**Trust boundary**.  The Agda relation specifies what each chip must establish on its assigned cells.  Applying it to Rust assumes that the emitted gates implement those contracts.  Interpreting a recursively verified statement also trusts the fixed-key preparation under its specified transcript, folding soundness, the KZG pairing checks and the key selected by the caller.  The source table identifies each key by the SHA-256 digest of its serialized bytes.  Authenticating the source and deciding which keys to trust belong to the caller.  An application invariant about off-chain witness computation needs its own constraints or protocol check.  The digest read in §7.4 illustrates this boundary.  [Primitive assumptions](../src/zkir-v4/Assumptions.agda) · [Worked example](#74-a-hash-preimage-and-its-public-nullifier)
+
+### 8.4 Mechanization status
+
+The Agda interpreter and circuit model cover all 51 instructions in §4.  The proofs quantify over the [primitive contracts](../src/zkir-v4/Assumptions.agda).  Correspondence between these contracts and the Rust libraries is a separate implementation assumption.  For `LessThan`, transferring the forward result to the pinned production gadget requires a requested width of at most 252.  [Implementation divergences](zkir-v4-divergences.md)  The [v4 module guide](../src/zkir-v4/README.md) gives the build entry point and proof dependencies.  `PackingRoundTrip.round-trip` instantiates both directions on the successful byte-packing run in §7.1.  For every binding input it gives the honest satisfying witness, an extracted preimage, and successful replay with the same circuit state.  [Worked proof](../src/zkir-v4/CorrespondenceExamples.agda)
+
+| Property | Proved in the v4 model |
+| --- | --- |
+| Source checks | `validate` checks proof binding and single use, accumulator consumption and fixed-key table coverage.  `producer?` also checks single assignment, types, widths, arities and output placement.  `compute-types` proves that every successful pure computation writes exactly the inferred names and types.  [Validator](../src/zkir-v4/Validation.agda) · [Producer](../src/zkir-v4/Producer.agda) · [Write typing](../src/zkir-v4/ProducerCompute.agda) |
+| Typed encoding | `encode-width` proves the field width for every type.  `decode-typed` and `decode-encode-sound` prove the claimed type and canonical encoding of every decoded result.  `encode-decode` proves the inverse direction on admissible values using the assumed inherited field and curve codecs, one native chunk inversion law, and one G1 field codec law.  [Encoding properties](../src/zkir-v4/EncodingProperties.agda) |
+| Declared input stream | `decode-inputs-sound` recovers the ordered list of canonical typed values from a successful stream decode and shows that their encoding reproduces the complete input.  `decode-inputs-round` proves reconstruction under the codec assumptions.  [Input properties](../src/zkir-v4/InputProperties.agda) |
+| Circuit initialization | `init-forward` and `init-backward` relate the two initial stores and statement seeds under the codec laws, ordered input agreement for the forward direction, and valid declared types for the reverse direction.  The circuit takes the supplied witness slots while preprocessing keeps its own proof stream.  [Circuit input properties](../src/zkir-v4/CircuitInputs.agda) |
+| Preimage uniqueness | `canonical-accepted` preserves the accepted run after erasing inactive proof bytes and a disabled commitment.  `extract-explanation` recovers the canonical preimage from a satisfying honest witness generated by an accepted run, under the codec and preparation laws, ordered input agreement and local correspondence along the run.  `explanations-unique-modulo-erasure` equates the canonical representatives of two such explanations for the same witness.  [Statement uniqueness](../src/zkir-v4/StatementUniqueness.agda) |
+| Extracted witness | `extracted-witness-complete` proves that the rebuilt witness for an extracted preimage satisfies the circuit.  It assumes a satisfying original witness with a replay trace, valid declared types and stable committed inputs when enabled.  The rebuilt witness must meet the ordered input and local instruction conditions of `RebuiltShape`.  The theorem equates the returned statement, carried accumulators and full public input to those of the original circuit.  [Extracted witness](../src/zkir-v4/ExtractedWitness.agda) |
+
+## Appendix A. Glossary
+
+| Term | Meaning in this specification |
+| --- | --- |
+| Source producer | The compiler or other author of an IR source.  `Producer` is the Agda predicate on sources used in §8.2. |
+| Preimage | Call data supplied to preprocessing, including declared inputs, transcripts, binding input, optional commitment opening and inner-proof slots. |
+| Witness | An assignment used to satisfy the circuit.  The honest witness is the assignment obtained from a successful VM run. |
+| Transcript | In a preimage, an ordered stream of values exchanged with the VM.  In a proof protocol, the hash transcript used to derive cryptographic challenges.  Section 6 specifies which transcript the outer and inner proofs use. |
+| Impact | An instruction reserving a group of statement fields.  Its guard selects the resolved native operands or an equal number of zeros. |
+| Binding input | The first field of the external statement, supplied with the call.  Its application meaning comes from the calling protocol. |
+| External statement and full instance | The caller supplies the external statement.  The verifier builds the full vector of circuit public inputs by prefixing the encoded carried accumulators. |
+| Accumulator | A pair of group elements representing a deferred opening equation.  An exposure places its encoding in the circuit instance and its deferred check in ledger verification. |
+| Replay | Reconstruction of a preimage from a satisfying witness, followed by VM execution to recover the modeled circuit state. |
+
+## Appendix B. Reading v4 from the v3 specification
+
+These are the interfaces at the two specification pins.  The type-support table in §4.3 gives the v4 domains for individual operations.  [V3 reference at its pin](zkir-v3-spec.md) · [V4 pin and coverage](zkir-v4-plan.md)
+
+| Interface | IR 3.0 | IR 4.0 |
+| --- | --- | --- |
+| Types and instructions | 13 types and 34 instructions.  Byte strings have length 32. | 16 type constructors and 51 instructions.  `Bool`, `Byte` and `Accumulator` are distinct types, and `Bytes(n)` carries its length.  A guard still uses a native bit. |
+| Byte conversion and hashing | `Bytes32IntoLowHigh` and `Bytes32FromLowHigh` split and reconstruct a 32-byte string. | `BytesIntoNatives` and `BytesFromNatives` handle a length-dependent number of fields.  `ToBytes` and `FromBytes` also cover compressed points.  The byte-hash family includes SHA-512. |
+| Recursion and call data | The preimage has three field streams.  The source has no inner-key table. | A fourth stream carries inner proofs.  The source fixes the inner keys, prepares proofs, folds accumulators and exposes them for deferred checking. |
+| What the verifier receives | The circuit public inputs are the binding input, optional commitment and impacts. | These fields remain the external statement.  The proof can also carry accumulators whose encodings precede that statement in the full circuit instance. |
+| Explaining a witness | The v3 uniqueness statement uses preimages normalized with respect to a disabled commitment. | A canonical preimage also replaces inactive proof-slot bytes by the empty blob.  Section 8 states when the reconstructed run explains the witness or the external statement. |
