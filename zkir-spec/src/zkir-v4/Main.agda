@@ -43,6 +43,7 @@ import zkir-v4.ProducerValuesHelpers
 import zkir-v4.ProofSlots
 import zkir-v4.Protocol
 import zkir-v4.ProtocolProperties
+import zkir-v4.RecursiveVerification
 import zkir-v4.ReferenceExample
 import zkir-v4.ReplayFragment
 import zkir-v4.ReverseBoundaryExamples
@@ -51,6 +52,10 @@ import zkir-v4.ReverseShape
 import zkir-v4.RunShape
 import zkir-v4.Semantics
 import zkir-v4.SemanticsProperties
+import zkir-v4.SequentialAccumulator
+import zkir-v4.SequentialExample
+import zkir-v4.SequentialSource
+import zkir-v4.SequentialVerification
 import zkir-v4.SlotReplay
 import zkir-v4.StatementSoundness
 import zkir-v4.StatementUniqueness
