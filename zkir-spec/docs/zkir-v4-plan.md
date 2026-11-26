@@ -23,5 +23,6 @@ The implementation target is merged `zkir-v4` at `c7d8fd6dee401a7faba7114073e3e7
 (cd zkir-spec/src && nix run .#agda -- --safe zkir-v4/Main.agda)
 nix develop -c cargo test -p midnight-zkir --locked --release
 nix develop -c cargo test -p midnight-zkir --locked --release --lib verify_reference_proofs -- --ignored
+nix develop -c cargo test -p midnight-zkir --locked --release --lib sequential_counter::depth_two_counter_matches_sequential_source -- --ignored --exact
 nix develop -c cargo test -p midnight-zkir --release --test verify_proof_e2e -- --ignored --test-threads=1
 ```

@@ -33,16 +33,15 @@ private
   ... | a Vec.∷ b Vec.∷ c Vec.∷ d Vec.∷ e Vec.∷ Vec.[]
       | f Vec.∷ g Vec.∷ h Vec.∷ i Vec.∷ j Vec.∷ Vec.[] = refl
 
-  carry-writes : Accumulator → List (Identifier × IrValue)
-  carry-writes a = zip carried-fields (map val-native (limb-values a))
+carry-writes : Accumulator → List (Identifier × IrValue)
+carry-writes a = zip carried-fields (map val-native (limb-values a))
 
 encoded-state : CircuitState → Accumulator → CircuitState
 encoded-state st a = record st { mem = apply-writes (CircuitState.mem st) (carry-writes a) }
 
-private
-  encode-computes : ∀ st a → CircuitState.mem st "%carried" ≡ just (val-accumulator a) →
-    compute (CircuitState.mem st) (encode (var "%carried") carried-fields) ≡ just (carry-writes a)
-  encode-computes st a found rewrite found | sym (limbs-encode a) = refl
+encode-computes : ∀ st a → CircuitState.mem st "%carried" ≡ just (val-accumulator a) →
+  compute (CircuitState.mem st) (encode (var "%carried") carried-fields) ≡ just (carry-writes a)
+encode-computes st a found rewrite found | sym (limbs-encode a) = refl
 
 encode-carried : ∀ src w st {after} a →
   CircuitState.mem st "%carried" ≡ just (val-accumulator a) →

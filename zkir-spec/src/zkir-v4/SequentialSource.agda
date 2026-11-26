@@ -10,9 +10,9 @@ open import zkir-v4.CircuitProperties ⋯ using (satisfying-run; SatisfiedRun; T
 open import zkir-v4.CircuitBridge ⋯ using (write-backward)
 open import zkir-v4.Operations ⋯ using (Mem; ∅; ins; resolveᶠ; resolve-all-Fr; to𝔹; _≟B_; insert-proof)
 open import zkir-v4.ReverseShape ⋯ using (immediate-true)
-open import zkir-v4.Validation ⋯ using (resolve-vk)
+open import zkir-v4.Validation ⋯ using (resolve-vk; validate)
 open import zkir-v4.Encoding ⋯ using (encode-accumulator)
-open import zkir-v4.SequentialAccumulator ⋯ using (carried-fields; encode-carried; resolve-carried-fields)
+open import zkir-v4.SequentialAccumulator ⋯ using (carried-fields; encoded-state; encode-carried; resolve-carried-fields)
 open import zkir-v4.Protocol ⋯ using (instance-fields)
 
 open import Data.Bool using (true; false)
@@ -25,7 +25,7 @@ open import Data.Nat using (ℕ; zero; suc)
 open import Data.Product using (_×_; _,_; ∃)
 open import Data.Vec using (toList)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; cong; trans)
-open import Relation.Nullary using (yes; no)
+open import Relation.Nullary using (yes; no; does; Dec)
 
 -- The statement length carries the level, so field reduction cannot
 -- identify two level encodings.  The circuit supplies the first field
@@ -40,6 +40,10 @@ carried-count : ℕ → ℕ
 carried-count zero = 0
 carried-count (suc _) = 1
 
+iterate : ℕ → Fr → Fr
+iterate zero x = x
+iterate (suc n) x = iterate n x +ᶠ 1ᶠ
+
 key-digest : List Byte → List Byte
 key-digest key = toList (sha256-bytes key)
 
@@ -48,36 +52,37 @@ pinned-key key with key-digest key ≟B key-digest key
 ... | yes _ = refl
 ... | no bad = ⊥-elim (bad refl)
 
-private
-  ctx start previous finish carried opening folded : Identifier
-  ctx = "%context"
-  start = "%start"
-  previous = "%previous"
-  finish = "%finish"
-  carried = "%carried"
-  opening = "%opening"
-  folded = "%folded"
+ctx start previous finish carried opening folded : Identifier
+ctx = "%context"
+start = "%start"
+previous = "%previous"
+finish = "%finish"
+carried = "%carried"
+opening = "%opening"
+folded = "%folded"
 
+private
   native-inputs : List TypedIdentifier
   native-inputs = ctx ⦂ native ∷ start ⦂ native ∷ previous ⦂ native ∷ []
 
   statement-operands : ℕ → Operand → Operand → List Operand
   statement-operands n a b = var ctx ∷ a ∷ b ∷ replicate n (imm 0ᶠ)
 
-  child-operands : ℕ → List Operand
-  child-operands n = imm 0ᶠ ∷ statement-operands n (var start) (var previous)
+child-operands : ℕ → List Operand
+child-operands n = imm 0ᶠ ∷ statement-operands n (var start) (var previous)
 
-  advance : Instruction
-  advance = add (var previous) (imm 1ᶠ) finish
+advance : Instruction
+advance = add (var previous) (imm 1ᶠ) finish
 
-  publish : ℕ → Instruction
-  publish n = impact (imm 1ᶠ) (statement-operands (suc n) (var start) (var finish))
+publish : ℕ → Instruction
+publish n = impact (imm 1ᶠ) (statement-operands (suc n) (var start) (var finish))
 
+private
   read-proof : Instruction
   read-proof = inner-proof (imm 1ᶠ) "%proof"
 
-  prepare : List Byte → List Operand → Instruction
-  prepare key ops = prepare-verification (imm 1ᶠ) (key-digest key) ops "%proof" opening
+prepare : List Byte → List Operand → Instruction
+prepare key ops = prepare-verification (imm 1ᶠ) (key-digest key) ops "%proof" opening
 
 source : (ℕ → List Byte) → ℕ → IrSource
 source keys zero = mk-ir-source V0 (ctx ⦂ native ∷ []) [] false
@@ -90,6 +95,19 @@ source keys (suc (suc n)) = mk-ir-source V0 (carried ⦂ accumulator ∷ native-
    prepare (keys (suc n)) (map var carried-fields ++ child-operands (suc n)) ∷
    accumulate (var opening ∷ var carried ∷ []) folded ∷ verify-accumulator (var folded) ∷ [])
   (keys (suc n) ∷ [])
+
+private
+  reflexive-test : ∀ {P : Set} (d : Dec P) → P → does d ≡ true
+  reflexive-test (yes _) _ = refl
+  reflexive-test (no bad) p = ⊥-elim (bad p)
+
+  active-guard = reflexive-test (1ᶠ ≟ᶠ 1ᶠ) refl
+  key-matches = λ key → reflexive-test (key-digest key ≟B key-digest key) refl
+
+validated : ∀ keys n → validate (source keys n) ≡ true
+validated keys zero = refl
+validated keys (suc zero) rewrite active-guard | key-matches (keys zero) = refl
+validated keys (suc (suc n)) rewrite active-guard | key-matches (keys (suc n)) = refl
 
 -- The first step exposes only its child opening.  Every further step folds
 -- that opening with the accumulator already carried by the child.
@@ -106,14 +124,20 @@ data Observation (keys : ℕ → List Byte) (binding : Fr) : ℕ → List Fr →
     Observation keys binding (suc n)
       (observed-fields (suc n) binding ctx start (previous +ᶠ 1ᶠ)) outer
 
+observation-count : ∀ {keys binding n stmt accs} →
+  Observation keys binding n stmt accs → length accs ≡ carried-count n
+observation-count (initial _) = refl
+observation-count (advanced _ _ _ _ _ _ _ single) = refl
+observation-count (advanced _ _ _ _ _ _ _ (batch _)) = refl
+
+active : to𝔹 1ᶠ ≡ just true
+active = immediate-true (mk-state ∅ (λ _ → nothing) [] [] [] [])
+
+initial-state : CircuitWitness → Mem → CircuitState
+initial-state w m = mk-state m (λ _ → nothing) (CircuitWitness.inner-proofs w) []
+  (CircuitWitness.binding-input w ∷ []) []
+
 private
-  active : to𝔹 1ᶠ ≡ just true
-  active = immediate-true (mk-state ∅ (λ _ → nothing) [] [] [] [])
-
-  initial-state : CircuitWitness → Mem → CircuitState
-  initial-state w m = mk-state m (λ _ → nothing) (CircuitWitness.inner-proofs w) []
-    (CircuitWitness.binding-input w ∷ []) []
-
   native-value : ∀ v → typeof v ≡ native → ∃ λ x → v ≡ val-native x
   native-value (val-native x) refl = x , refl
   native-value (val-bytes _) ()
@@ -168,9 +192,10 @@ private
   ... | typed , rest with accumulator-value (declared-value w carried) typed
   ...   | a , same rewrite same = a , rest
 
-  install-native : Mem → Fr → Fr → Fr → Mem
-  install-native m c s p = ins previous (val-native p) (ins start (val-native s) (ins ctx (val-native c) m))
+install-native : Mem → Fr → Fr → Fr → Mem
+install-native m c s p = ins previous (val-native p) (ins start (val-native s) (ins ctx (val-native c) m))
 
+private
   declared-natives : ∀ w m {out} → declare w m native-inputs ≡ just out →
     ∃ λ c → ∃ λ s → ∃ λ p → out ≡ install-native m c s p
   declared-natives w m ok with declared-native w m ctx (start ⦂ native ∷ previous ⦂ native ∷ []) ok
@@ -178,31 +203,39 @@ private
   ...   | s , rest′ with declared-native w (ins start (val-native s) (ins ctx (val-native c) m)) previous [] rest′
   ...     | p , out = c , s , p , sym (just-injective out)
 
+private
   resolve-padding : ∀ m n → resolve-all-Fr m (replicate n (imm 0ᶠ)) ≡ just (replicate n 0ᶠ)
   resolve-padding m zero = refl
   resolve-padding m (suc n) rewrite resolve-padding m n = refl
 
-  install : CircuitState → Identifier → IrValue → CircuitState
-  install st id a = record st { mem = ins id a (CircuitState.mem st) }
+install : CircuitState → Identifier → IrValue → CircuitState
+install st id a = record st { mem = ins id a (CircuitState.mem st) }
 
-  after-add : CircuitWitness → Mem → Fr → Fr → Fr → CircuitState
-  after-add w m c s p = install (initial-state w (install-native m c s p)) finish (val-native (p +ᶠ 1ᶠ))
+after-add : CircuitWitness → Mem → Fr → Fr → Fr → CircuitState
+after-add w m c s p = install (initial-state w (install-native m c s p)) finish (val-native (p +ᶠ 1ᶠ))
 
+private
   add-result : ∀ src w m c s p {after} →
     stepᶜ src w (initial-state w (install-native m c s p)) (lower advance) ≡ just after →
     after ≡ after-add w m c s p
   add-result src w m c s p = write-backward true w (initial-state w (install-native m c s p))
     ((finish , val-native (p +ᶠ 1ᶠ)) ∷ [])
 
-  after-publish : ℕ → CircuitWitness → Mem → Fr → Fr → Fr → CircuitState
-  after-publish n w m c s p = record (after-add w m c s p)
-    { pis = observed-fields (suc n) (CircuitWitness.binding-input w) c s (p +ᶠ 1ᶠ) }
+after-publish : ℕ → CircuitWitness → Mem → Fr → Fr → Fr → CircuitState
+after-publish n w m c s p = record (after-add w m c s p)
+  { pis = observed-fields (suc n) (CircuitWitness.binding-input w) c s (p +ᶠ 1ᶠ) }
 
+publish-step : ∀ src n w m c s p →
+  stepᶜ src w (after-add w m c s p) (lower (publish n)) ≡ just (after-publish n w m c s p)
+publish-step src n w m c s p rewrite active
+  | resolve-padding (CircuitState.mem (after-add w m c s p)) (suc n) = refl
+
+private
   publish-result : ∀ src n w m c s p {after} →
     stepᶜ src w (after-add w m c s p) (lower (publish n)) ≡ just after →
     after ≡ after-publish n w m c s p
-  publish-result src n w m c s p ok rewrite active
-    | resolve-padding (CircuitState.mem (after-add w m c s p)) (suc n) = sym (just-injective ok)
+  publish-result src n w m c s p ok =
+    just-injective (trans (sym ok) (publish-step src n w m c s p))
 
   walked-base : ∀ keys w c {final} →
     Trace (source keys zero) w (initial-state w (ins ctx (val-native c) ∅))
@@ -287,6 +320,21 @@ private
   resolve-child m n c s p ctx-ok start-ok prev-ok
     rewrite ctx-ok | start-ok | prev-ok | resolve-padding m n = refl
 
+resolve-predecessor : ∀ n w c s p b →
+  let st = after-publish (suc n) w (ins carried (val-accumulator b) ∅) c s p
+      m = CircuitState.mem (encoded-state st b)
+  in resolve-all-Fr m (map var carried-fields ++ child-operands (suc n))
+    ≡ just (instance-fields (b ∷ []) (fields (suc n) c s p))
+resolve-predecessor n w c s p b =
+  trans (resolve-append m (map var carried-fields) (child-operands (suc n))
+    (encode-accumulator b) (fields (suc n) c s p)
+    (resolve-carried-fields st b) (resolve-child m n c s p refl refl refl))
+    (cong (λ block → just (block ++ fields (suc n) c s p)) (sym (++-identityʳ (encode-accumulator b))))
+  where
+  st = after-publish (suc n) w (ins carried (val-accumulator b) ∅) c s p
+  m = CircuitState.mem (encoded-state st b)
+
+private
   later-tail : ∀ keys n w c s p b {final} →
     let outer-source = source keys (suc (suc n))
         after-statement = after-publish (suc n) w (ins carried (val-accumulator b) ∅) c s p
@@ -301,10 +349,7 @@ private
     with prepare-result (source keys (suc (suc n))) w before (keys (suc n))
       (map var carried-fields ++ child-operands (suc n))
       (instance-fields (b ∷ []) (fields (suc n) c s p)) raw
-      (trans (resolve-append (CircuitState.mem before) (map var carried-fields) (child-operands (suc n))
-        (encode-accumulator b) (fields (suc n) c s p)
-        (resolve-carried-fields st b) (resolve-child (CircuitState.mem before) n c s p refl refl refl))
-        (cong (λ block → just (block ++ fields (suc n) c s p)) (sym (++-identityʳ (encode-accumulator b)))))
+      (resolve-predecessor n w c s p b)
       refl (pinned-key (keys (suc n))) prepared
   ... | a , opening-ok , refl = fold-tail keys n w _ c s p raw a b refl refl refl refl opening-ok tail
 

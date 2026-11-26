@@ -53,9 +53,11 @@ import zkir-v4.RunShape
 import zkir-v4.Semantics
 import zkir-v4.SemanticsProperties
 import zkir-v4.SequentialAccumulator
+import zkir-v4.SequentialCompleteness
 import zkir-v4.SequentialExample
 import zkir-v4.SequentialSource
 import zkir-v4.SequentialVerification
+import zkir-v4.SequentialWitness
 import zkir-v4.SlotReplay
 import zkir-v4.StatementSoundness
 import zkir-v4.StatementUniqueness
