@@ -180,17 +180,17 @@ private
   ... | yes typed = typed , ok
   ... | no _ with () ← ok
 
-  declared-native : ∀ w m id ds {out} → declare w m (id ⦂ native ∷ ds) ≡ just out →
-    ∃ λ x → declare w (ins id (val-native x) m) ds ≡ just out
-  declared-native w m id ds ok with declared-next w m id native ds ok
-  ... | typed , rest with native-value (declared-value w id) typed
-  ...   | x , same rewrite same = x , rest
+declared-native : ∀ w m id ds {out} → declare w m (id ⦂ native ∷ ds) ≡ just out →
+  ∃ λ x → declare w (ins id (val-native x) m) ds ≡ just out
+declared-native w m id ds ok with declared-next w m id native ds ok
+... | typed , rest with native-value (declared-value w id) typed
+...   | x , same rewrite same = x , rest
 
-  declared-carried : ∀ w ds {out} → declare w ∅ (carried ⦂ accumulator ∷ ds) ≡ just out →
-    ∃ λ a → declare w (ins carried (val-accumulator a) ∅) ds ≡ just out
-  declared-carried w ds ok with declared-next w ∅ carried accumulator ds ok
-  ... | typed , rest with accumulator-value (declared-value w carried) typed
-  ...   | a , same rewrite same = a , rest
+declared-accumulator : ∀ w m id ds {out} → declare w m (id ⦂ accumulator ∷ ds) ≡ just out →
+  ∃ λ a → declare w (ins id (val-accumulator a) m) ds ≡ just out
+declared-accumulator w m id ds ok with declared-next w m id accumulator ds ok
+... | typed , rest with accumulator-value (declared-value w id) typed
+...   | a , same rewrite same = a , rest
 
 install-native : Mem → Fr → Fr → Fr → Mem
 install-native m c s p = ins previous (val-native p) (ins start (val-native s) (ins ctx (val-native c) m))
@@ -203,10 +203,20 @@ private
   ...   | s , rest′ with declared-native w (ins start (val-native s) (ins ctx (val-native c) m)) previous [] rest′
   ...     | p , out = c , s , p , sym (just-injective out)
 
-private
-  resolve-padding : ∀ m n → resolve-all-Fr m (replicate n (imm 0ᶠ)) ≡ just (replicate n 0ᶠ)
-  resolve-padding m zero = refl
-  resolve-padding m (suc n) rewrite resolve-padding m n = refl
+resolve-padding : ∀ m n → resolve-all-Fr m (replicate n (imm 0ᶠ)) ≡ just (replicate n 0ᶠ)
+resolve-padding m zero = refl
+resolve-padding m (suc n) rewrite resolve-padding m n = refl
+
+resolve-append : ∀ m ops rest xs ys →
+  resolve-all-Fr m ops ≡ just xs → resolve-all-Fr m rest ≡ just ys →
+  resolve-all-Fr m (ops ++ rest) ≡ just (xs ++ ys)
+resolve-append m [] rest xs ys refl right = right
+resolve-append m (op ∷ ops) rest xs ys left right with resolveᶠ m op
+... | nothing with () ← left
+resolve-append m (op ∷ ops) rest xs ys left right | just x with resolve-all-Fr m ops in values
+... | nothing with () ← left
+resolve-append m (op ∷ ops) rest xs ys left right | just x | just tail with refl ← just-injective left
+  rewrite resolve-append m ops rest tail ys values right = refl
 
 install : CircuitState → Identifier → IrValue → CircuitState
 install st id a = record st { mem = ins id a (CircuitState.mem st) }
@@ -252,17 +262,6 @@ private
   observe-base keys w final ok | record { initialized = init-ok ; path = path } | just m
     with declared-native w ∅ ctx [] declared
   ...   | c , mem-ok with refl ← just-injective init-ok | refl ← just-injective mem-ok = walked-base keys w c path
-
-  resolve-append : ∀ m ops rest xs ys →
-    resolve-all-Fr m ops ≡ just xs → resolve-all-Fr m rest ≡ just ys →
-    resolve-all-Fr m (ops ++ rest) ≡ just (xs ++ ys)
-  resolve-append m [] rest xs ys refl right = right
-  resolve-append m (op ∷ ops) rest xs ys left right with resolveᶠ m op
-  ... | nothing with () ← left
-  resolve-append m (op ∷ ops) rest xs ys left right | just x with resolve-all-Fr m ops in values
-  ... | nothing with () ← left
-  resolve-append m (op ∷ ops) rest xs ys left right | just x | just tail with refl ← just-injective left
-    rewrite resolve-append m ops rest tail ys values right = refl
 
   prepare-result : ∀ src w st key ns xs raw {after} →
     resolve-all-Fr (CircuitState.mem st) ns ≡ just xs →
@@ -383,6 +382,6 @@ observe keys (suc (suc n)) w final ok with satisfying-run (source keys (suc (suc
   with declare w ∅ (carried ⦂ accumulator ∷ native-inputs) in declared
 ...   | nothing with () ← init-ok
 observe keys (suc (suc n)) w final ok | record { initialized = init-ok ; path = path } | just m
-  with declared-carried w native-inputs declared
+  with declared-accumulator w ∅ carried native-inputs declared
 ... | b , rest with declared-natives w (ins carried (val-accumulator b) ∅) rest
 ...   | c , s , p , refl with refl ← just-injective init-ok = walked-later keys n w c s p b path

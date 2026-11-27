@@ -2,9 +2,14 @@
 
 module zkir-v4.Main where
 
+import zkir-v4.AccumulatorEffects
+import zkir-v4.AccumulatorLifecycle
+import zkir-v4.AccumulatorObligations
+import zkir-v4.AccumulatorVerification
 import zkir-v4.Assumptions
 import zkir-v4.BoundaryExamples
 import zkir-v4.Circuit
+import zkir-v4.CircuitAccumulatorFrame
 import zkir-v4.CircuitBackward
 import zkir-v4.CircuitBridge
 import zkir-v4.CircuitClosedEffects
@@ -41,6 +46,7 @@ import zkir-v4.ProducerSupport
 import zkir-v4.ProducerValues
 import zkir-v4.ProducerValuesHelpers
 import zkir-v4.ProofSlots
+import zkir-v4.ProofTree
 import zkir-v4.Protocol
 import zkir-v4.ProtocolProperties
 import zkir-v4.RecursiveVerification
@@ -50,6 +56,16 @@ import zkir-v4.ReverseBoundaryExamples
 import zkir-v4.ReverseProducer
 import zkir-v4.ReverseShape
 import zkir-v4.RunShape
+import zkir-v4.SegmentClaims
+import zkir-v4.SegmentCompleteness
+import zkir-v4.SegmentEncoding
+import zkir-v4.SegmentJoinObserve
+import zkir-v4.SegmentJoinWitness
+import zkir-v4.SegmentLeaf
+import zkir-v4.SegmentRegroup
+import zkir-v4.SegmentSoundness
+import zkir-v4.SegmentSource
+import zkir-v4.SegmentStatic
 import zkir-v4.Semantics
 import zkir-v4.SemanticsProperties
 import zkir-v4.SequentialAccumulator
@@ -63,6 +79,10 @@ import zkir-v4.StatementSoundness
 import zkir-v4.StatementUniqueness
 import zkir-v4.Syntax
 import zkir-v4.SynthesisDomains
+import zkir-v4.TreeCompleteness
+import zkir-v4.TreeLinkExamples
+import zkir-v4.TreeSoundness
+import zkir-v4.TreeTrace
 import zkir-v4.Types
 import zkir-v4.Validation
 import zkir-v4.WitnessExamples

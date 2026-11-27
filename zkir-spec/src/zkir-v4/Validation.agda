@@ -17,10 +17,10 @@ import Data.List.Properties as Lists
 import Data.String.Properties as Strings
 open import Relation.Nullary.Decidable using (does)
 
-private
-  same-id : Identifier → Identifier → Bool
-  same-id x y = does (x Strings.≟ y)
+same-id : Identifier → Identifier → Bool
+same-id x y = does (x Strings.≟ y)
 
+private
   same-guard : Operand → Operand → Bool
   same-guard (imm x) (imm y) = does (x ≟ᶠ y)
   same-guard (var x) (var y) = same-id x y
@@ -32,61 +32,79 @@ private
   digest : List Byte → List Byte
   digest blob = V.toList (sha256-bytes blob)
 
-  -- Each successful use removes exactly one item, irrespective of the
-  -- order in which bindings were made.  Persistent names prohibit rebinding.
-  remove-one : ∀ {A : Set} → (A → Bool) → List A → Maybe (List A)
-  remove-one p [] = nothing
-  remove-one p (x ∷ xs) with p x
-  ... | true  = just xs
-  ... | false = M.map (x ∷_) (remove-one p xs)
+-- Each successful use removes exactly one item, irrespective of the
+-- order in which bindings were made.  Persistent names prohibit rebinding.
+remove-one : ∀ {A : Set} → (A → Bool) → List A → Maybe (List A)
+remove-one p [] = nothing
+remove-one p (x ∷ xs) with p x
+... | true  = just xs
+... | false = M.map (x ∷_) (remove-one p xs)
 
-  record Uses (A : Set) : Set where
-    constructor uses
-    field
-      seen : List Identifier
-      pending : List (Identifier × A)
+record Uses (A : Set) : Set where
+  constructor uses
+  field
+    seen : List Identifier
+    pending : List (Identifier × A)
 
-  bind : ∀ {A} → Identifier → A → Uses A → Maybe (Uses A)
-  bind id a (uses seen pending) with any (same-id id) seen
-  ... | true  = nothing
-  ... | false = just (uses (id ∷ seen) ((id , a) ∷ pending))
+bind : ∀ {A} → Identifier → A → Uses A → Maybe (Uses A)
+bind id a (uses seen pending) with any (same-id id) seen
+... | true  = nothing
+... | false = just (uses (id ∷ seen) ((id , a) ∷ pending))
 
+private
   consume : ∀ {A} → Identifier → (A → Bool) → Uses A → Maybe (Uses A)
   consume id p (uses seen pending) = M.map (uses seen)
     (remove-one (λ x → same-id id (proj₁ x) ∧ p (proj₂ x)) pending)
 
-  fold-check : ∀ {A B : Set} → (B → A → Maybe B) → B → List A → Maybe B
-  fold-check f b [] = just b
-  fold-check f b (x ∷ xs) = f b x >>= λ b′ → fold-check f b′ xs
+fold-check : ∀ {A B : Set} → (B → A → Maybe B) → B → List A → Maybe B
+fold-check f b [] = just b
+fold-check f b (x ∷ xs) = f b x >>= λ b′ → fold-check f b′ xs
 
-  finished : ∀ {A} → Maybe (Uses A) → Bool
-  finished (just (uses _ [])) = true
-  finished _ = false
+finished : ∀ {A} → Maybe (Uses A) → Bool
+finished (just (uses _ [])) = true
+finished _ = false
 
+private
   proof-step : Uses Operand → Instruction → Maybe (Uses Operand)
   proof-step u (inner-proof g id) = bind id g u
   proof-step u (prepare-verification g _ _ id _) = consume id (same-guard g) u
   proof-step u _ = just u
 
-  AccUses = Uses ⊤
+AccUses : Set
+AccUses = Uses ⊤
 
-  acc-input : AccUses → TypedIdentifier → Maybe AccUses
-  acc-input u (id ⦂ accumulator) = bind id tt u
-  acc-input u _ = just u
+acc-input : AccUses → TypedIdentifier → Maybe AccUses
+acc-input u (id ⦂ accumulator) = bind id tt u
+acc-input u _ = just u
 
-  acc-use : AccUses → Operand → Maybe AccUses
-  acc-use u (var id) = consume id (λ _ → true) u
-  acc-use u (imm _) = nothing
+acc-use : AccUses → Operand → Maybe AccUses
+acc-use u (var id) = consume id (λ _ → true) u
+acc-use u (imm _) = nothing
 
-  acc-step : AccUses → Instruction → Maybe AccUses
-  acc-step u (prepare-verification _ _ _ _ id) = bind id tt u
-  acc-step u (load-constant accumulator _ id) = bind id tt u
-  acc-step u (private-input _ accumulator id) = bind id tt u
-  acc-step u (public-input _ accumulator id) = bind id tt u
-  acc-step u (accumulate ops id) = fold-check acc-use u ops >>= bind id tt
-  acc-step u (verify-accumulator op) = acc-use u op
-  acc-step u _ = just u
+-- The instruction index connects the two consuming actions to their operands.
+data AccAction : Instruction → Set where
+  register-accumulator : ∀ {i} → Identifier → AccAction i
+  fold-action : ∀ ops id → AccAction (accumulate ops id)
+  discharge-accumulator : ∀ op → AccAction (verify-accumulator op)
+  unchanged : ∀ {i} → AccAction i
 
+acc-action : (i : Instruction) → AccAction i
+acc-action (prepare-verification _ _ _ _ id) = register-accumulator id
+acc-action (load-constant accumulator _ id) = register-accumulator id
+acc-action (private-input _ accumulator id) = register-accumulator id
+acc-action (public-input _ accumulator id) = register-accumulator id
+acc-action (accumulate ops id) = fold-action ops id
+acc-action (verify-accumulator op) = discharge-accumulator op
+acc-action _ = unchanged
+
+acc-step : AccUses → Instruction → Maybe AccUses
+acc-step u i with acc-action i
+... | register-accumulator id = bind id tt u
+... | fold-action ops id = fold-check acc-use u ops >>= bind id tt
+... | discharge-accumulator op = acc-use u op
+... | unchanged = just u
+
+private
   key-refs : List Instruction → List (List Byte)
   key-refs [] = []
   key-refs (prepare-verification _ h _ _ _ ∷ is) = h ∷ key-refs is

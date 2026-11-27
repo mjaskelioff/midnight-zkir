@@ -21,17 +21,16 @@ carried-fields : List Identifier
 carried-fields = "%a0" ∷ "%a1" ∷ "%a2" ∷ "%a3" ∷ "%a4" ∷ "%a5" ∷
                  "%a6" ∷ "%a7" ∷ "%a8" ∷ "%a9" ∷ "%a10" ∷ "%a11" ∷ []
 
-private
-  -- The enumeration exposes the write names even when the curve coordinates
-  -- are abstract, so lookups at unrelated concrete names reduce directly.
-  limb-values : Accumulator → List Fr
-  limb-values a = map (Vec.lookup (g1-to-fields (proj₁ a))) (allFin 5) ++
-    (1ᶠ ∷ map (Vec.lookup (g1-to-fields (proj₂ a))) (allFin 5) ++ (1ᶠ ∷ []))
+-- The enumeration exposes the write names even when the curve coordinates
+-- are abstract, so lookups at unrelated concrete names reduce directly.
+limb-values : Accumulator → List Fr
+limb-values a = map (Vec.lookup (g1-to-fields (proj₁ a))) (allFin 5) ++
+  (1ᶠ ∷ map (Vec.lookup (g1-to-fields (proj₂ a))) (allFin 5) ++ (1ᶠ ∷ []))
 
-  limbs-encode : ∀ a → limb-values a ≡ encode-accumulator a
-  limbs-encode (l , r) with g1-to-fields l | g1-to-fields r
-  ... | a Vec.∷ b Vec.∷ c Vec.∷ d Vec.∷ e Vec.∷ Vec.[]
-      | f Vec.∷ g Vec.∷ h Vec.∷ i Vec.∷ j Vec.∷ Vec.[] = refl
+limbs-encode : ∀ a → limb-values a ≡ encode-accumulator a
+limbs-encode (l , r) with g1-to-fields l | g1-to-fields r
+... | a Vec.∷ b Vec.∷ c Vec.∷ d Vec.∷ e Vec.∷ Vec.[]
+    | f Vec.∷ g Vec.∷ h Vec.∷ i Vec.∷ j Vec.∷ Vec.[] = refl
 
 carry-writes : Accumulator → List (Identifier × IrValue)
 carry-writes a = zip carried-fields (map val-native (limb-values a))

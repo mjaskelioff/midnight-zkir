@@ -192,18 +192,17 @@ slice-types sig Γ m _ x start n o inferred ok
   len rewrite LP.length-take n (drop start bs) | LP.length-drop start bs =
     NP.m≤n⇒m⊓n≡m (NP.m+n≤o⇒m≤o∸n n (subst (_≤ length bs) (NP.+-comm start n) fits))
 
-private
-  parts-length : ∀ l h {bs} → bytes32-from-parts l h ≡ just bs → length bs ≡ 32
-  parts-length l h ok
-    with bind-success (to-bytes-value l) _ ok
-  ... | lo , _ , high with bind-success (to-bytes-value h) _ high
-  ...   | hi , _ , bounds with checked (length lo ≟ 32) bounds
-  ...     | low-width , hi-check with checked (length hi ≟ 32) hi-check
-  ...       | high-width , low-zero with checked (drop 31 lo ≟B (zero ∷ [])) low-zero
-  ...         | _ , high-zero with checked (drop 1 hi ≟B replicate 31 zero) high-zero
-  ...           | _ , refl
-    rewrite LP.length-++ (take 31 lo) {ys = take 1 hi}
-          | LP.length-take 31 lo | LP.length-take 1 hi | low-width | high-width = refl
+parts-length : ∀ l h {bs} → bytes32-from-parts l h ≡ just bs → length bs ≡ 32
+parts-length l h ok
+  with bind-success (to-bytes-value l) _ ok
+... | lo , _ , high with bind-success (to-bytes-value h) _ high
+...   | hi , _ , bounds with checked (length lo ≟ 32) bounds
+...     | low-width , hi-check with checked (length hi ≟ 32) hi-check
+...       | high-width , low-zero with checked (drop 31 lo ≟B (zero ∷ [])) low-zero
+...         | _ , high-zero with checked (drop 1 hi ≟B replicate 31 zero) high-zero
+...           | _ , refl
+  rewrite LP.length-++ (take 31 lo) {ys = take 1 hi}
+        | LP.length-take 31 lo | LP.length-take 1 hi | low-width | high-width = refl
 
 parts-types : ∀ sig Γ m → StoreTyped Γ m → ∀ xy o → Rule sig Γ m (bytes32-from-low-high xy o)
 parts-types sig Γ m _ (l , h) o inferred ok

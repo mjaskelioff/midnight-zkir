@@ -54,36 +54,37 @@ private
   yes-true (yes _) _ = refl
   yes-true (no reject) proof = ⊥-elim (reject proof)
 
-  bound-bits : ∀ sig Γ x n {after} → producer-step sig Γ (constrain-bits x n) ≡ just after
-    → preprocess-bit-bounds (constrain-bits x n) ≡ true
-  bound-bits sig Γ x n checked with bind-success (bindings sig Γ (constrain-bits x n)) _ checked
-  ... | _ , binds , _ = yes-true (n <? FR-BITS)
-    (<ᵇ⇒< n FR-BITS (passed (expect sig Γ native x) (n <ᵇ FR-BITS) (just []) binds))
+bound-bits : ∀ sig Γ x n {after} → producer-step sig Γ (constrain-bits x n) ≡ just after
+  → preprocess-bit-bounds (constrain-bits x n) ≡ true
+bound-bits sig Γ x n checked with bind-success (bindings sig Γ (constrain-bits x n)) _ checked
+... | _ , binds , _ = yes-true (n <? FR-BITS)
+  (<ᵇ⇒< n FR-BITS (passed (expect sig Γ native x) (n <ᵇ FR-BITS) (just []) binds))
 
-  bound-division : ∀ sig Γ x n outs {after}
-    → producer-step sig Γ (div-mod-power-of-two x n outs) ≡ just after
-    → preprocess-bit-bounds (div-mod-power-of-two x n outs) ≡ true
-  bound-division sig Γ x n outs checked
-    with bind-success (bindings sig Γ (div-mod-power-of-two x n outs)) _ checked
-  ... | _ , binds , _ = yes-true (n ≤? 248)
-    (≤ᵇ⇒≤ n 248 (passed (expect sig Γ native x) (n ≤ᵇ 248) (natives sig Γ 2 outs) binds))
+bound-division : ∀ sig Γ x n outs {after}
+  → producer-step sig Γ (div-mod-power-of-two x n outs) ≡ just after
+  → preprocess-bit-bounds (div-mod-power-of-two x n outs) ≡ true
+bound-division sig Γ x n outs checked
+  with bind-success (bindings sig Γ (div-mod-power-of-two x n outs)) _ checked
+... | _ , binds , _ = yes-true (n ≤? 248)
+  (≤ᵇ⇒≤ n 248 (passed (expect sig Γ native x) (n ≤ᵇ 248) (natives sig Γ 2 outs) binds))
 
-  bound-reconstitution : ∀ sig Γ d m n id {after}
-    → producer-step sig Γ (reconstitute-field d m n id) ≡ just after
-    → preprocess-bit-bounds (reconstitute-field d m n id) ≡ true
-  bound-reconstitution sig Γ d m n id checked
-    with bind-success (bindings sig Γ (reconstitute-field d m n id)) _ checked
-  ... | _ , binds , _
-    with Equivalence.to (T-∧ {0 <ᵇ n} {n ≤ᵇ 248})
-      (passed (expect sig Γ native d >> expect sig Γ native m)
-        ((0 <ᵇ n) ∧ (n ≤ᵇ 248)) (one sig Γ id native) binds)
-  ...   | positive , width
-    rewrite yes-true (n ≤? 248) (≤ᵇ⇒≤ n 248 width)
-          | yes-true (n <? FR-BITS) (≤-<-trans (≤ᵇ⇒≤ n 248 width) (<ᵇ⇒< 248 FR-BITS tt))
-          | yes-true ((FR-BITS ∸ n) <? FR-BITS)
-              (∸-monoʳ-< {m = FR-BITS} {o = 0} (<ᵇ⇒< 0 n positive)
-                (≤-trans (≤ᵇ⇒≤ n 248 width) (≤ᵇ⇒≤ 248 FR-BITS tt))) = refl
+bound-reconstitution : ∀ sig Γ d m n id {after}
+  → producer-step sig Γ (reconstitute-field d m n id) ≡ just after
+  → preprocess-bit-bounds (reconstitute-field d m n id) ≡ true
+bound-reconstitution sig Γ d m n id checked
+  with bind-success (bindings sig Γ (reconstitute-field d m n id)) _ checked
+... | _ , binds , _
+  with Equivalence.to (T-∧ {0 <ᵇ n} {n ≤ᵇ 248})
+    (passed (expect sig Γ native d >> expect sig Γ native m)
+      ((0 <ᵇ n) ∧ (n ≤ᵇ 248)) (one sig Γ id native) binds)
+...   | positive , width
+  rewrite yes-true (n ≤? 248) (≤ᵇ⇒≤ n 248 width)
+        | yes-true (n <? FR-BITS) (≤-<-trans (≤ᵇ⇒≤ n 248 width) (<ᵇ⇒< 248 FR-BITS tt))
+        | yes-true ((FR-BITS ∸ n) <? FR-BITS)
+            (∸-monoʳ-< {m = FR-BITS} {o = 0} (<ᵇ⇒< 0 n positive)
+              (≤-trans (≤ᵇ⇒≤ n 248 width) (≤ᵇ⇒≤ 248 FR-BITS tt))) = refl
 
+private
   bound-comparison : ∀ sig Γ a b n id {after}
     → producer-step sig Γ (less-than a b n id) ≡ just after → n < FR-BITS
   bound-comparison sig Γ a b n id checked
