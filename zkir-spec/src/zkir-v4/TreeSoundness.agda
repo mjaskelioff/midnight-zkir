@@ -11,7 +11,7 @@ open import zkir-v4.EncodingProperties ⋯ using (EncodingLaws)
 open import zkir-v4.Producer ⋯ using (Producer)
 open import zkir-v4.ProducerCorrespondence ⋯ using (module ForKey)
 open import zkir-v4.ProofTree ⋯ using (module Application; module Binding)
-open import zkir-v4.Protocol ⋯ using (instance-fields; module Verification)
+open import zkir-v4.Protocol ⋯ using (instance-fields; instance-width; KeyArity; KeySchema; MatchesKey; module Verification)
 open import zkir-v4.RecursiveVerification ⋯ using (DirectLaws; Valid)
 open import zkir-v4.Syntax ⋯ using (IrSource)
 open import zkir-v4.TreeTrace ⋯ using (ChildLink; TraceValidity; trace-sound-or-bad-fold; recover-child)
@@ -19,10 +19,12 @@ open import zkir-v4.TreeTrace ⋯ using (ChildLink; TraceValidity; trace-sound-o
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.List using (List; length; map)
 open import Data.List.Relation.Unary.All as All using (All)
+open import Data.Maybe using (just)
+open import Data.Nat using (_+_; _*_)
 open import Data.Product using (∃; _×_; _,_)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
 open import Induction.WellFounded using (Acc; acc; WellFounded)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; subst)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; cong; sym; subst; trans)
 open import Relation.Nullary using (¬_)
 
 module Soundness
@@ -48,6 +50,26 @@ module Soundness
       link : ChildLink {is = code parent} path (inner-key child)
         (instance-fields carried (statement child)) carried
       smaller : ChildOf child parent
+
+  child-fields : ∀ {parent w start final path child} →
+    RequiredChild parent {w} {start} {final} path child → List Fr
+  child-fields {child = child} edge = instance-fields (RequiredChild.carried edge) (statement child)
+
+  child-width : ∀ {parent w start final path child}
+    (edge : RequiredChild parent {w} {start} {final} path child) →
+    length (child-fields edge) ≡ count child * 12 + length (statement child)
+  child-width {child = child} edge = trans (instance-width (RequiredChild.carried edge) (statement child))
+    (cong (λ n → n * 12 + length (statement child)) (RequiredChild.count-matches edge))
+
+  ChildSchema : KeyArity → Set
+  ChildSchema arity = ∀ {parent w start final path child} →
+    RequiredChild parent {w} {start} {final} path child →
+    KeySchema arity (inner-key child) (count child) (length (statement child))
+
+  ChildLaws : KeyArity → Set
+  ChildLaws arity = ∀ {parent w start final path child}
+    (edge : RequiredChild parent {w} {start} {final} path child) →
+    MatchesKey arity (inner-key child) (child-fields edge) → DirectLaws Direct (inner-key child) (child-fields edge)
 
   record ObservedRule (c : Claim) {w start final}
     (path : Trace (source c) w start (map lower (code c)) final) : Set where
@@ -121,7 +143,9 @@ module Soundness
     (codecs : EncodingLaws) (chip : PreparationLaws)
     (producer : ∀ c → Producer (source c))
     (extract : ∀ v c → ForKey.ExtractsWitness (source c) (Verifies v c))
-    (direct-laws : ∀ c pi → DirectLaws Direct (inner-key c) pi)
+    (arity : KeyArity)
+    (key-schema : ChildSchema arity)
+    (direct-laws : ChildLaws arity)
     (observe : Observe) where
 
     private
@@ -138,7 +162,8 @@ module Soundness
           AcceptedRun.carried next ≡ RequiredChild.carried edge
       recover-run {c = c} {child} node good edge
         with recover-child {is = code c} {path = AcceptedRun.path node}
-          chip (direct-laws child _) good (RequiredChild.link edge)
+          chip (direct-laws edge (trans (key-schema edge) (cong just (sym (child-width edge)))))
+          good (RequiredChild.link edge)
       ... | (raw , valid) , pairs =
         extract-run inner child (Inner.proof raw (RequiredChild.carried edge)) record
           { count-matches = RequiredChild.count-matches edge

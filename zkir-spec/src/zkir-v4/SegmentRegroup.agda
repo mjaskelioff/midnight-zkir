@@ -4,8 +4,8 @@ open import zkir-v4.Assumptions
 module zkir-v4.SegmentRegroup (⋯ : Assumptions) (open Assumptions ⋯) where
 
 open import zkir-v4.CircuitEffects ⋯ using (PreparationLaws)
-open import zkir-v4.RecursiveVerification ⋯ using (DirectLaws)
-open import zkir-v4.SegmentClaims ⋯ using (Execution; module Family; height)
+open import zkir-v4.Protocol ⋯ using (KeyArity)
+open import zkir-v4.SegmentClaims ⋯ using (Execution; module Family; height; InnerSchema; InnerLaws)
 open import zkir-v4.SegmentCompleteness ⋯ using (module Proving)
 open import zkir-v4.SegmentSoundness ⋯ using (module Checking)
 open import zkir-v4.SegmentSource ⋯ using (Shape; join; steps; fields)
@@ -22,13 +22,15 @@ module Regrouping (limit : ℕ) (keys ledger-keys : Shape → List Byte)
   (Direct Ledger : List Byte → List Fr → List Byte → Set)
   (tables : ∀ t → height t ≤ limit → KeysSeparated keys t)
   (chip : PreparationLaws)
-  (laws : ∀ t → height t ≤ limit → ∀ pi → DirectLaws Direct (keys t) pi) where
+  (arity : KeyArity)
+  (schemas : InnerSchema arity keys limit)
+  (laws : InnerLaws arity keys limit Direct) where
 
   open Family limit keys ledger-keys Direct Ledger
   open App using (RootAccepted)
 
-  module Prove = Proving limit keys ledger-keys Direct Ledger tables chip laws
-  module Check = Checking limit keys ledger-keys Direct Ledger tables chip laws
+  module Prove = Proving limit keys ledger-keys Direct Ledger tables chip arity schemas laws
+  module Check = Checking limit keys ledger-keys Direct Ledger tables chip arity schemas laws
 
   private
     regroup-steps : ∀ l m r → steps (join (join l m) r) ≡ steps (join l (join m r))

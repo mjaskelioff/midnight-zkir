@@ -314,6 +314,172 @@ preprocess-bounded : Mem → Instruction → Maybe (List (Identifier × IrValue)
 preprocess-bounded m i =
   if preprocess-bit-bounds i then bounded-compute m i else nothing
 
+copy-value : IrValue → Maybe IrValue
+copy-value = λ
+  { (val-accumulator _) → nothing
+  ; v → just v }
+
+ec-mul-value : IrValue → IrValue → Maybe IrValue
+ec-mul-value pv sv =
+  case (pv , sv) of λ
+  { (val-jubjub-point p , val-jubjub-scalar s) →
+      just (val-jubjub-point (s ·J p))
+  ; (val-secp256k1-point p , val-secp256k1-scalar s) →
+      just (val-secp256k1-point (s ·K1 p))
+  ; (val-secp256r1-point p , val-secp256r1-scalar s) →
+      just (val-secp256r1-point (s ·P p))
+  ; (val-curve25519-point p , val-curve25519-scalar s) →
+      just (val-curve25519-point (s ·C p))
+  ; _ → nothing }
+
+ec-mul-generator-value : IrValue → Maybe IrValue
+ec-mul-generator-value sv =
+  case sv of λ
+  { (val-jubjub-scalar s) →
+      just (val-jubjub-point (s ·J genJ))
+  ; (val-secp256k1-scalar s) →
+      just (val-secp256k1-point (s ·K1 genK1))
+  ; (val-secp256r1-scalar s) →
+      just (val-secp256r1-point (s ·P genP))
+  ; (val-curve25519-scalar s) →
+      just (val-curve25519-point (s ·C genC))
+  ; _ → nothing }
+
+into-coordinates-value : IrValue → Maybe (IrValue × IrValue)
+into-coordinates-value pv =
+  case pv of λ
+  { (val-jubjub-point p) →
+      let (x , y) = coordsJ p in
+      just (val-native x , val-native y)
+  ; (val-secp256k1-point p) →
+      -- Errors on the Weierstrass identity (`coordsK1` is `nothing`
+      -- exactly there).
+      coordsK1 p >>= λ (x , y) →
+      just (val-secp256k1-base x , val-secp256k1-base y)
+  ; (val-secp256r1-point p) →
+      -- Errors on the Weierstrass identity (`coordsP` is `nothing`
+      -- exactly there).
+      coordsP p >>= λ (x , y) →
+      just (val-secp256r1-base x , val-secp256r1-base y)
+  ; (val-curve25519-point p) →
+      -- Total: the Edwards identity has real affine coordinates, so
+      -- (unlike the Weierstrass curves above) `coordsC` never fails.
+      let (x , y) = coordsC p in
+      just (val-curve25519-base x , val-curve25519-base y)
+  ; _ → nothing }
+
+from-coordinates-value : IrValue → IrValue → Maybe IrValue
+from-coordinates-value xv yv =
+  case (xv , yv) of λ
+  { (val-native x , val-native y) →
+      fromCoordsJ x y >>= λ p →
+      just (val-jubjub-point p)
+  ; (val-secp256k1-base x , val-secp256k1-base y) →
+      fromCoordsK1 x y >>= λ p →
+      just (val-secp256k1-point p)
+  ; (val-secp256r1-base x , val-secp256r1-base y) →
+      fromCoordsP x y >>= λ p →
+      just (val-secp256r1-point p)
+  ; (val-curve25519-base x , val-curve25519-base y) →
+      fromCoordsC x y >>= λ p →
+      just (val-curve25519-point p)
+  ; _ → nothing }
+
+add-value : IrValue → IrValue → Maybe IrValue
+add-value av bv =
+  case (av , bv) of λ
+  { (val-native x , val-native y) →
+      just (val-native (x +ᶠ y))
+  ; (val-jubjub-scalar x , val-jubjub-scalar y) →
+      just (val-jubjub-scalar (x +Jˢ y))
+  ; (val-jubjub-point p , val-jubjub-point q) →
+      just (val-jubjub-point (p +J q))
+  ; (val-secp256k1-point p , val-secp256k1-point q) →
+      just (val-secp256k1-point (p +K1 q))
+  ; (val-secp256k1-base x , val-secp256k1-base y) →
+      just (val-secp256k1-base (x +K1ᵇ y))
+  ; (val-secp256k1-scalar x , val-secp256k1-scalar y) →
+      just (val-secp256k1-scalar (x +K1ˢ y))
+  ; (val-secp256r1-point p , val-secp256r1-point q) →
+      just (val-secp256r1-point (p +P q))
+  ; (val-secp256r1-base x , val-secp256r1-base y) →
+      just (val-secp256r1-base (x +Pᵇ y))
+  ; (val-secp256r1-scalar x , val-secp256r1-scalar y) →
+      just (val-secp256r1-scalar (x +Pˢ y))
+  ; (val-curve25519-point p , val-curve25519-point q) →
+      just (val-curve25519-point (p +C q))
+  ; (val-curve25519-base x , val-curve25519-base y) →
+      just (val-curve25519-base (x +Cᵇ y))
+  ; (val-curve25519-scalar x , val-curve25519-scalar y) →
+      just (val-curve25519-scalar (x +Cˢ y))
+  ; _ → nothing }
+
+mul-value : IrValue → IrValue → Maybe IrValue
+mul-value av bv =
+  case (av , bv) of λ
+  { (val-native x , val-native y) →
+      just (val-native (x *ᶠ y))
+  ; (val-jubjub-scalar x , val-jubjub-scalar y) →
+      just (val-jubjub-scalar (x *Jˢ y))
+  ; (val-secp256k1-base x , val-secp256k1-base y) →
+      just (val-secp256k1-base (x *K1ᵇ y))
+  ; (val-secp256k1-scalar x , val-secp256k1-scalar y) →
+      just (val-secp256k1-scalar (x *K1ˢ y))
+  ; (val-secp256r1-base x , val-secp256r1-base y) →
+      just (val-secp256r1-base (x *Pᵇ y))
+  ; (val-secp256r1-scalar x , val-secp256r1-scalar y) →
+      just (val-secp256r1-scalar (x *Pˢ y))
+  ; (val-curve25519-base x , val-curve25519-base y) →
+      just (val-curve25519-base (x *Cᵇ y))
+  ; (val-curve25519-scalar x , val-curve25519-scalar y) →
+      just (val-curve25519-scalar (x *Cˢ y))
+  ; _ → nothing }
+
+neg-value : IrValue → Maybe IrValue
+neg-value av =
+  case av of λ
+  { (val-native x)       → just (val-native (-ᶠ x))
+  ; (val-bool b)         → just (val-bool (bnot b))
+  ; (val-jubjub-scalar x) → just (val-jubjub-scalar (-Jˢ x))
+  ; (val-jubjub-point p) → just (val-jubjub-point (negJ p))
+  ; (val-secp256k1-point p)   → just (val-secp256k1-point (negK1 p))
+  ; (val-secp256k1-base x)    → just (val-secp256k1-base (-K1ᵇ x))
+  ; (val-secp256k1-scalar x)  → just (val-secp256k1-scalar (-K1ˢ x))
+  ; (val-secp256r1-point p) →
+      just (val-secp256r1-point (negP p))
+  ; (val-secp256r1-base x) →
+      just (val-secp256r1-base (-Pᵇ x))
+  ; (val-secp256r1-scalar x) →
+      just (val-secp256r1-scalar (-Pˢ x))
+  ; (val-curve25519-point p) →
+      just (val-curve25519-point (negC p))
+  ; (val-curve25519-base x) →
+      just (val-curve25519-base (-Cᵇ x))
+  ; (val-curve25519-scalar x) →
+      just (val-curve25519-scalar (-Cˢ x))
+  ; _ → nothing }
+
+inv-value : IrValue → Maybe IrValue
+inv-value av =
+  case av of λ
+  { (val-native x) →
+      invᶠ x >>= λ xi → just (val-native xi)
+  ; (val-jubjub-scalar x) →
+      invJˢ x >>= λ xi → just (val-jubjub-scalar xi)
+  ; (val-secp256k1-base x) →
+      invK1ᵇ x >>= λ xi → just (val-secp256k1-base xi)
+  ; (val-secp256k1-scalar x) →
+      invK1ˢ x >>= λ xi → just (val-secp256k1-scalar xi)
+  ; (val-secp256r1-base x) →
+      invPᵇ x >>= λ xi → just (val-secp256r1-base xi)
+  ; (val-secp256r1-scalar x) →
+      invPˢ x >>= λ xi → just (val-secp256r1-scalar xi)
+  ; (val-curve25519-base x) →
+      invCᵇ x >>= λ xi → just (val-curve25519-base xi)
+  ; (val-curve25519-scalar x) →
+      invCˢ x >>= λ xi → just (val-curve25519-scalar xi)
+  ; _ → nothing }
+
 compute : Mem → Instruction → Maybe (List (Identifier × IrValue))
 compute m = go
   where
@@ -354,36 +520,16 @@ compute m = go
     resolve𝔹 m val >>= λ _ → just []
 
   go (copy val output) =
-    resolve m val >>= λ
-      { (val-accumulator _) → nothing
-      ; v → write output v }
+    (resolve m val >>= copy-value) >>= write output
 
   go (ec-mul a scalar output) =
     resolve m a      >>= λ pv →
     resolve m scalar >>= λ sv →
-    case (pv , sv) of λ
-      { (val-jubjub-point p , val-jubjub-scalar s) →
-          write output (val-jubjub-point (s ·J p))
-      ; (val-secp256k1-point p , val-secp256k1-scalar s) →
-          write output (val-secp256k1-point (s ·K1 p))
-      ; (val-secp256r1-point p , val-secp256r1-scalar s) →
-          write output (val-secp256r1-point (s ·P p))
-      ; (val-curve25519-point p , val-curve25519-scalar s) →
-          write output (val-curve25519-point (s ·C p))
-      ; _ → nothing }
+    ec-mul-value pv sv >>= write output
 
   go (ec-mul-generator scalar output) =
     resolve m scalar >>= λ sv →
-    case sv of λ
-      { (val-jubjub-scalar s) →
-          write output (val-jubjub-point (s ·J genJ))
-      ; (val-secp256k1-scalar s) →
-          write output (val-secp256k1-point (s ·K1 genK1))
-      ; (val-secp256r1-scalar s) →
-          write output (val-secp256r1-point (s ·P genP))
-      ; (val-curve25519-scalar s) →
-          write output (val-curve25519-point (s ·C genC))
-      ; _ → nothing }
+    ec-mul-generator-value sv >>= write output
 
   go (hash-to-curve inputs output) =
     resolve-all-Fr m inputs >>= λ frs →
@@ -391,44 +537,13 @@ compute m = go
 
   go (into-coordinates point (xid , yid)) =
     resolve m point >>= λ pv →
-    case pv of λ
-      { (val-jubjub-point p) →
-          let (x , y) = coordsJ p in
-          just ((xid , val-native x) ∷ (yid , val-native y) ∷ [])
-      ; (val-secp256k1-point p) →
-          -- Errors on the Weierstrass identity (`coordsK1` is `nothing`
-          -- exactly there).
-          coordsK1 p >>= λ (x , y) →
-          just ((xid , val-secp256k1-base x) ∷ (yid , val-secp256k1-base y) ∷ [])
-      ; (val-secp256r1-point p) →
-          -- Errors on the Weierstrass identity (`coordsP` is `nothing`
-          -- exactly there).
-          coordsP p >>= λ (x , y) →
-          just ((xid , val-secp256r1-base x) ∷ (yid , val-secp256r1-base y) ∷ [])
-      ; (val-curve25519-point p) →
-          -- Total: the Edwards identity has real affine coordinates, so
-          -- (unlike the Weierstrass curves above) `coordsC` never fails.
-          let (x , y) = coordsC p in
-          just ((xid , val-curve25519-base x) ∷ (yid , val-curve25519-base y) ∷ [])
-      ; _ → nothing }
+    into-coordinates-value pv >>= λ (x , y) →
+    just ((xid , x) ∷ (yid , y) ∷ [])
 
   go (from-coordinates (xop , yop) output) =
     resolve m xop >>= λ xv →
     resolve m yop >>= λ yv →
-    case (xv , yv) of λ
-      { (val-native x , val-native y) →
-          fromCoordsJ x y >>= λ p →
-          write output (val-jubjub-point p)
-      ; (val-secp256k1-base x , val-secp256k1-base y) →
-          fromCoordsK1 x y >>= λ p →
-          write output (val-secp256k1-point p)
-      ; (val-secp256r1-base x , val-secp256r1-base y) →
-          fromCoordsP x y >>= λ p →
-          write output (val-secp256r1-point p)
-      ; (val-curve25519-base x , val-curve25519-base y) →
-          fromCoordsC x y >>= λ p →
-          write output (val-curve25519-point p)
-      ; _ → nothing }
+    from-coordinates-value xv yv >>= write output
 
   go (into-bytes32 input output) =
     resolve m input >>= to-bytes-value >>= λ bs →
@@ -521,99 +636,20 @@ compute m = go
   go (add a b output) =
     resolve m a >>= λ av →
     resolve m b >>= λ bv →
-    case (av , bv) of λ
-      { (val-native x , val-native y) →
-          write output (val-native (x +ᶠ y))
-      ; (val-jubjub-scalar x , val-jubjub-scalar y) →
-          write output (val-jubjub-scalar (x +Jˢ y))
-      ; (val-jubjub-point p , val-jubjub-point q) →
-          write output (val-jubjub-point (p +J q))
-      ; (val-secp256k1-point p , val-secp256k1-point q) →
-          write output (val-secp256k1-point (p +K1 q))
-      ; (val-secp256k1-base x , val-secp256k1-base y) →
-          write output (val-secp256k1-base (x +K1ᵇ y))
-      ; (val-secp256k1-scalar x , val-secp256k1-scalar y) →
-          write output (val-secp256k1-scalar (x +K1ˢ y))
-      ; (val-secp256r1-point p , val-secp256r1-point q) →
-          write output (val-secp256r1-point (p +P q))
-      ; (val-secp256r1-base x , val-secp256r1-base y) →
-          write output (val-secp256r1-base (x +Pᵇ y))
-      ; (val-secp256r1-scalar x , val-secp256r1-scalar y) →
-          write output (val-secp256r1-scalar (x +Pˢ y))
-      ; (val-curve25519-point p , val-curve25519-point q) →
-          write output (val-curve25519-point (p +C q))
-      ; (val-curve25519-base x , val-curve25519-base y) →
-          write output (val-curve25519-base (x +Cᵇ y))
-      ; (val-curve25519-scalar x , val-curve25519-scalar y) →
-          write output (val-curve25519-scalar (x +Cˢ y))
-      ; _ → nothing }
+    add-value av bv >>= write output
 
   go (mul a b output) =
     resolve m a >>= λ av →
     resolve m b >>= λ bv →
-    case (av , bv) of λ
-      { (val-native x , val-native y) →
-          write output (val-native (x *ᶠ y))
-      ; (val-jubjub-scalar x , val-jubjub-scalar y) →
-          write output (val-jubjub-scalar (x *Jˢ y))
-      ; (val-secp256k1-base x , val-secp256k1-base y) →
-          write output (val-secp256k1-base (x *K1ᵇ y))
-      ; (val-secp256k1-scalar x , val-secp256k1-scalar y) →
-          write output (val-secp256k1-scalar (x *K1ˢ y))
-      ; (val-secp256r1-base x , val-secp256r1-base y) →
-          write output (val-secp256r1-base (x *Pᵇ y))
-      ; (val-secp256r1-scalar x , val-secp256r1-scalar y) →
-          write output (val-secp256r1-scalar (x *Pˢ y))
-      ; (val-curve25519-base x , val-curve25519-base y) →
-          write output (val-curve25519-base (x *Cᵇ y))
-      ; (val-curve25519-scalar x , val-curve25519-scalar y) →
-          write output (val-curve25519-scalar (x *Cˢ y))
-      ; _ → nothing }
+    mul-value av bv >>= write output
 
   go (neg a output) =
     resolve m a >>= λ av →
-    case av of λ
-      { (val-native x)       → write output (val-native (-ᶠ x))
-      ; (val-bool b)         → write output (val-bool (bnot b))
-      ; (val-jubjub-scalar x) → write output (val-jubjub-scalar (-Jˢ x))
-      ; (val-jubjub-point p) → write output (val-jubjub-point (negJ p))
-      ; (val-secp256k1-point p)   → write output (val-secp256k1-point (negK1 p))
-      ; (val-secp256k1-base x)    → write output (val-secp256k1-base (-K1ᵇ x))
-      ; (val-secp256k1-scalar x)  → write output (val-secp256k1-scalar (-K1ˢ x))
-      ; (val-secp256r1-point p) →
-          write output (val-secp256r1-point (negP p))
-      ; (val-secp256r1-base x) →
-          write output (val-secp256r1-base (-Pᵇ x))
-      ; (val-secp256r1-scalar x) →
-          write output (val-secp256r1-scalar (-Pˢ x))
-      ; (val-curve25519-point p) →
-          write output (val-curve25519-point (negC p))
-      ; (val-curve25519-base x) →
-          write output (val-curve25519-base (-Cᵇ x))
-      ; (val-curve25519-scalar x) →
-          write output (val-curve25519-scalar (-Cˢ x))
-      ; _ → nothing }
+    neg-value av >>= write output
 
   go (inv a output) =
     resolve m a >>= λ av →
-    case av of λ
-      { (val-native x) →
-          invᶠ x >>= λ xi → write output (val-native xi)
-      ; (val-jubjub-scalar x) →
-          invJˢ x >>= λ xi → write output (val-jubjub-scalar xi)
-      ; (val-secp256k1-base x) →
-          invK1ᵇ x >>= λ xi → write output (val-secp256k1-base xi)
-      ; (val-secp256k1-scalar x) →
-          invK1ˢ x >>= λ xi → write output (val-secp256k1-scalar xi)
-      ; (val-secp256r1-base x) →
-          invPᵇ x >>= λ xi → write output (val-secp256r1-base xi)
-      ; (val-secp256r1-scalar x) →
-          invPˢ x >>= λ xi → write output (val-secp256r1-scalar xi)
-      ; (val-curve25519-base x) →
-          invCᵇ x >>= λ xi → write output (val-curve25519-base xi)
-      ; (val-curve25519-scalar x) →
-          invCˢ x >>= λ xi → write output (val-curve25519-scalar xi)
-      ; _ → nothing }
+    inv-value av >>= write output
 
   go (not a output) =
     resolve𝔹 m a >>= λ b →

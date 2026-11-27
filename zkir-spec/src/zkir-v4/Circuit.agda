@@ -11,14 +11,14 @@ open import zkir-v4.Validation ⋯ using (validate; resolve-vk)
 
 open import Data.Bool using (Bool; true; false; if_then_else_)
 open import Data.List using (List; []; _∷_; _++_; map; concatMap)
-open import Data.Maybe using (Maybe; just; nothing; _>>=_)
+open import Data.Maybe using (Maybe; just; nothing; _>>=_; fromMaybe)
 open import Data.Nat using (ℕ; _+_; _⊔_; _^_; _<?_; _≤?_)
 open import Data.Nat.DivMod using (_%_)
 open import Data.Product using (_×_; _,_)
 open import Data.Vec using (toList)
 open import Function using (case_of_; _∘_)
 open import Relation.Binary.PropositionalEquality using (_≡_)
-open import Relation.Nullary using (yes; no)
+open import Relation.Nullary using (Dec; yes; no)
 
 -- These are the supplied fields of the Rust Preprocessed witness used
 -- by synthesis.  The public-input skips are prover metadata.
@@ -118,9 +118,7 @@ assign-value t v = guardD (typeof v ≟T t) (just v)
 -- Synthesis reads declared inputs from witness memory, using Native(0)
 -- if an entry is absent.  Transcript assignments require an entry.
 declared-value : CircuitWitness → Identifier → IrValue
-declared-value w id with CircuitWitness.assign w id
-... | just v  = v
-... | nothing = val-native 0ᶠ
+declared-value w id = fromMaybe (val-native 0ᶠ) (CircuitWitness.assign w id)
 
 declare : CircuitWitness → Mem → List TypedIdentifier → Maybe Mem
 declare w m [] = just m
@@ -195,20 +193,30 @@ collect-outputs m (t ∷ ts) (op ∷ ops) =
   just (v ∷ vs)
 collect-outputs _ _ _ = nothing
 
-stepᶜ : IrSource → CircuitWitness → CircuitState → Constraint → Maybe CircuitState
-stepᶜ src w st c = execute c
+comparison-result : ∀ {P : Set} → (IrValue → Maybe CircuitState) → Dec P → Maybe CircuitState
+comparison-result put (yes _) = put (val-native 1ᶠ)
+comparison-result put (no _) = put (val-native 0ᶠ)
+
+step-with : Bool → IrSource → CircuitWitness → CircuitState → Constraint → Maybe CircuitState
+step-with diagnostics src w st c = execute c
   where
   m = CircuitState.mem st
 
+  computed : Bool → List (Identifier × IrValue) → Maybe CircuitState
+  computed checked = write (if diagnostics then checked else false) w st
+
+  computed-one : Identifier → IrValue → Maybe CircuitState
+  computed-one id v = computed true ((id , v) ∷ [])
+
   execute : Constraint → Maybe CircuitState
-  execute (shared i) = compute m i >>= write (check-shared-writes i) w st
+  execute (shared i) = compute m i >>= computed (check-shared-writes i)
   execute (bounded-bits bits i) =
-    guardD (bits ≤? FR-BITS) (bounded-compute m i >>= write true w st)
+    guardD (bits ≤? FR-BITS) (bounded-compute m i >>= computed true)
   execute (legacy-from-parts lo hi out) =
     resolveᶠ m hi >>= λ high →
     resolve m lo >>= λ low →
     bytes32-from-parts low (val-native high) >>= λ bs →
-    write false w st ((out , val-bytes bs) ∷ [])
+    computed false ((out , val-bytes bs) ∷ [])
   execute (non-zero op) =
     resolveᶠ m op >>= λ x →
     case x ≟ᶠ 0ᶠ of λ { (yes _) → nothing ; (no _) → just st }
@@ -218,28 +226,27 @@ stepᶜ src w st c = execute c
     resolve m b >>= λ y →
     guardD (typeof x ≟T typeof y)
       (if select-supported (typeof x)
-       then write-one w st out (if g then x else y)
+       then computed-one out (if g then x else y)
        else nothing)
   execute (chip-eq a b nothing) =
     chip-equality m a b >>= λ g →
     if g then just st else nothing
   execute (chip-eq a b (just out)) =
     chip-equality m a b >>= λ g →
-    write-one w st out (val-native (χ g))
+    computed-one out (val-native (χ g))
   execute (chip-less-than a b bits out) =
     resolveᶠ m a >>= λ x →
     resolveᶠ m b >>= λ y →
     guardD (valFr x <? 2 ^ even4 bits)
       (guardD (valFr y <? 2 ^ even4 bits)
-        (case valFr x <? valFr y of λ
-          { (yes _) → write-one w st out (val-native 1ᶠ)
-          ; (no _)  → write-one w st out (val-native 0ᶠ) }))
+        (comparison-result (computed-one out) (valFr x <? valFr y)))
   execute (aligned-hash kind alignment ops out) =
     resolve-all-Fr m ops >>= λ xs →
     digestᶜ kind alignment xs >>= λ bs →
-    write-one w st out (val-bytes bs)
+    computed-one out (val-bytes bs)
   execute (witness-cell t id) =
-    CircuitWitness.assign w id >>= assign-value t >>= write-one w st id
+    CircuitWitness.assign w id >>= assign-value t >>= λ v →
+    write diagnostics w st ((id , v) ∷ [])
   execute (publish-impact g ops) =
     resolve𝔹 m g >>= λ active →
     resolve-all-Fr m ops >>= λ xs →
@@ -260,21 +267,28 @@ stepᶜ src w st c = execute c
     resolve-vk hash (IrSource.inner-vks src) >>= λ vk →
     if key-well-formed vk
     then (prepare-circuit vk instance-values bytes active >>= λ acc →
-          write-one w st out (val-accumulator acc))
+          computed-one out (val-accumulator acc))
     else nothing
   execute (fold-accs ops out) =
     resolve-accs m ops >>= λ where
       accs@(_ ∷ _ ∷ _) →
         fold-accumulators accs >>= λ acc →
-        write-one w st out (val-accumulator acc)
+        computed-one out (val-accumulator acc)
       _ → nothing
   execute (publish-acc op) =
     resolve-acc m op >>= λ acc →
     just (record st { accs = CircuitState.accs st ++ (acc ∷ []) })
 
+stepᶜ : IrSource → CircuitWitness → CircuitState → Constraint → Maybe CircuitState
+stepᶜ = step-with true
+
+run-with : Bool → IrSource → CircuitWitness → CircuitState → List Constraint → Maybe CircuitState
+run-with diagnostics src w st [] = just st
+run-with diagnostics src w st (c ∷ cs) =
+  step-with diagnostics src w st c >>= λ st′ → run-with diagnostics src w st′ cs
+
 runᶜ : IrSource → CircuitWitness → CircuitState → List Constraint → Maybe CircuitState
-runᶜ src w st [] = just st
-runᶜ src w st (c ∷ cs) = stepᶜ src w st c >>= λ st′ → runᶜ src w st′ cs
+runᶜ = run-with true
 
 -- The communications gadget reads declared names from final circuit
 -- memory and commits to their encodings followed by typed outputs.
@@ -303,14 +317,25 @@ finishᶜ src w st =
   guardD (full-public-inputsᶜ st ≟LFr CircuitWitness.full-pis w)
     (finish-commitment src w st)
 
-check-witness : Circuit → CircuitWitness → Maybe CircuitState
-check-witness (mk-circuit src constraints) w =
+check-witness-with : Bool → Circuit → CircuitWitness → Maybe CircuitState
+check-witness-with diagnostics (mk-circuit src constraints) w =
   initᶜ src w >>= λ st →
-  runᶜ src w st constraints >>= finishᶜ src w
+  run-with diagnostics src w st constraints >>= finishᶜ src w
+
+check-witness : Circuit → CircuitWitness → Maybe CircuitState
+check-witness = check-witness-with true
+
+check-with : Bool → IrSource → CircuitWitness → Maybe CircuitState
+check-with diagnostics src w = synth src >>= λ c → check-witness-with diagnostics c w
 
 check-circuit : IrSource → CircuitWitness → Maybe CircuitState
-check-circuit src w = synth src >>= λ c → check-witness c w
+check-circuit = check-with true
 
 -- The two blocks are produced by the constraint run before concatenation.
 satisfies : IrSource → CircuitWitness → CircuitState → Set
 satisfies src w st = check-circuit src w ≡ just st
+
+-- The chip relations use the same assigned inputs, proof slots and public
+-- checks in both modes.  Computed-value diagnostics are disabled here.
+satisfies-constraints : IrSource → CircuitWitness → CircuitState → Set
+satisfies-constraints src w st = check-with false src w ≡ just st

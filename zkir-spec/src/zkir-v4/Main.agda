@@ -11,8 +11,10 @@ import zkir-v4.BoundaryExamples
 import zkir-v4.Circuit
 import zkir-v4.CircuitAccumulatorFrame
 import zkir-v4.CircuitBackward
+import zkir-v4.CircuitBindingNames
 import zkir-v4.CircuitBridge
 import zkir-v4.CircuitClosedEffects
+import zkir-v4.CircuitDiagnostics
 import zkir-v4.CircuitEffects
 import zkir-v4.CircuitEvents
 import zkir-v4.CircuitExtraction
@@ -23,7 +25,9 @@ import zkir-v4.CircuitProperties
 import zkir-v4.CircuitPure
 import zkir-v4.CircuitReplay
 import zkir-v4.CircuitShape
+import zkir-v4.CircuitWriteNames
 import zkir-v4.CommitmentInputs
+import zkir-v4.ComparisonWidths
 import zkir-v4.CorrespondenceExamples
 import zkir-v4.Encoding
 import zkir-v4.EncodingProperties

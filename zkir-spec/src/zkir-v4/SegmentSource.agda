@@ -4,14 +4,16 @@ open import zkir-v4.Assumptions
 module zkir-v4.SegmentSource (⋯ : Assumptions) (open Assumptions ⋯) where
 
 open import zkir-v4.Operations ⋯ using (_≟B_)
-open import zkir-v4.Protocol ⋯ using (exposures)
+open import zkir-v4.Protocol ⋯ using (exposures; instance-fields; instance-width)
+open import zkir-v4.SequentialSource ⋯ using (fields-width)
 open import zkir-v4.SequentialSource ⋯ public using (fields; observed-fields; key-digest; iterate)
 open import zkir-v4.Syntax ⋯
 open import zkir-v4.Types ⋯ using (native; accumulator)
 open import Data.Bool using (false)
-open import Data.List using (List; []; _∷_; _++_; map; replicate)
+open import Data.List using (List; []; _∷_; _++_; map; length; replicate)
+open import Data.List.Properties using (length-replicate)
 open import Data.Nat using (ℕ; _+_)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; cong; trans)
 open import Relation.Nullary using (yes; no)
 
 data Shape : Set where
@@ -22,6 +24,11 @@ steps : Shape → ℕ
 steps idle = 0
 steps tick = 1
 steps (join l r) = steps l + steps r
+
+segment-instance-width : ∀ t a ctx start finish →
+  length (instance-fields (a ∷ []) (fields (steps t) ctx start finish)) ≡ 16 + steps t
+segment-instance-width t a ctx start finish = trans (instance-width (a ∷ []) (fields (steps t) ctx start finish))
+  (cong (12 +_) (fields-width (steps t) ctx start finish))
 
 data Side : Set where
   lhs rhs : Side
@@ -56,6 +63,10 @@ statement-operands n a b = var ctx ∷ var a ∷ var b ∷ replicate n (imm 0ᶠ
 
 ops : Side → ℕ → List Operand
 ops s n = map var (limbs s) ++ (imm 0ᶠ ∷ statement-operands n (from-id s) (to-id s))
+
+ops-width : ∀ s n → length (ops s n) ≡ 16 + n
+ops-width lhs n = cong (16 +_) (length-replicate n)
+ops-width rhs n = cong (16 +_) (length-replicate n)
 
 publish : ℕ → Identifier → Instruction
 publish n end-id = impact (imm 1ᶠ) (statement-operands n x end-id)

@@ -92,25 +92,34 @@ PreparationsSatisfy {src} P {w} {st} (i ∷ is) (next {st′ = st′} ok rest) =
   PreparationStep {src} P {w} {st} {st′} i ok × PreparationsSatisfy P is rest
 
 private
-  map-preparation : ∀ {src} {P Q : PreparationClaim src}
+  zip-preparation : ∀ {src} {P Q R : PreparationClaim src}
     → (∀ {st g hash ops pr out st′} (e : Prepared src st g hash ops pr out st′) →
-         Prepared.active e ≡ true → P e → Q e)
+         Prepared.active e ≡ true → P e → Q e → R e)
     → ∀ {w st st′} i (ok : stepᶜ src w st (lower i) ≡ just st′)
     → PreparationStep {src} P {w} {st} {st′} i ok → PreparationStep {src} Q {w} {st} {st′} i ok
-  map-preparation {src} f {w} {st} i ok good with effect-view i
-  ... | prep g hash ops pr out = λ active → f (prepared-step src w st g hash ops pr out ok) active (good active)
+    → PreparationStep {src} R {w} {st} {st′} i ok
+  zip-preparation {src} f {w} {st} i ok left right with effect-view i
+  ... | prep g hash ops pr out = λ on → f (prepared-step src w st g hash ops pr out ok) on (left on) (right on)
   ... | fold _ _ = tt
   ... | other = tt
+
+zip-preparations : ∀ {src} {P Q R : PreparationClaim src}
+  → (∀ {st g hash ops pr out st′} (e : Prepared src st g hash ops pr out st′) →
+       Prepared.active e ≡ true → P e → Q e → R e)
+  → ∀ {w st final} is (path : Trace src w st (map lower is) final)
+  → PreparationsSatisfy P is path → PreparationsSatisfy Q is path → PreparationsSatisfy R is path
+zip-preparations f [] end _ _ = tt
+zip-preparations {src} {P} {Q} {R} f {w} {st} (i ∷ is) (next {st′ = st′} ok rest) (p , ps) (q , qs) =
+  zip-preparation {src} {P} {Q} {R} f {w} {st} {st′} i ok p q ,
+  zip-preparations {src} {P} {Q} {R} f is rest ps qs
 
 map-preparations : ∀ {src} {P Q : PreparationClaim src}
   → (∀ {st g hash ops pr out st′} (e : Prepared src st g hash ops pr out st′) →
        Prepared.active e ≡ true → P e → Q e)
   → ∀ {w st final} is (path : Trace src w st (map lower is) final)
   → PreparationsSatisfy P is path → PreparationsSatisfy Q is path
-map-preparations f [] end _ = tt
-map-preparations {src} {P} {Q} f {w} {st} (i ∷ is) (next {st′ = st′} ok rest) (good , later) =
-  map-preparation {src} {P} {Q} f {w} {st} {st′} i ok good ,
-  map-preparations {src} {P} {Q} f is rest later
+map-preparations {src} {P} {Q} f is path ps =
+  zip-preparations {src} {P} {P} {Q} (λ e active p _ → f e active p) is path ps ps
 
 InvalidInput : List Accumulator → Set
 InvalidInput inputs = ∃ λ a → a ∈ inputs × ¬ Valid a

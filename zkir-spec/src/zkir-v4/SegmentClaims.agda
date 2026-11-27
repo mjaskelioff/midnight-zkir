@@ -5,6 +5,8 @@ module zkir-v4.SegmentClaims (⋯ : Assumptions) (open Assumptions ⋯) where
 
 open import zkir-v4.SegmentSource ⋯
 open import zkir-v4.ProofTree ⋯ using (module Application)
+open import zkir-v4.Protocol ⋯ using (instance-fields; KeyArity; KeySchema; MatchesKey)
+open import zkir-v4.RecursiveVerification ⋯ using (DirectLaws)
 open import zkir-v4.TreeSoundness ⋯ using (module Soundness)
 open import zkir-v4.TreeCompleteness ⋯ using (module Completeness)
 open import Data.List using (List; []; _∷_)
@@ -41,6 +43,14 @@ below-left l r = s≤s (m≤m⊔n (height l) (height r))
 
 below-right : ∀ l r → height r < height (join l r)
 below-right l r = s≤s (m≤n⊔m (height l) (height r))
+
+InnerSchema : KeyArity → (Shape → List Byte) → ℕ → Set
+InnerSchema arity keys limit = ∀ t → height t < limit → KeySchema arity (keys t) 1 (4 + steps t)
+
+InnerLaws : KeyArity → (Shape → List Byte) → ℕ → (List Byte → List Fr → List Byte → Set) → Set
+InnerLaws arity keys limit Direct = ∀ t → height t < limit → ∀ ctx start finish carried →
+  let pi = instance-fields (carried ∷ []) (fields (steps t) ctx start finish) in
+  MatchesKey arity (keys t) pi → DirectLaws Direct (keys t) pi
 
 -- Every natural split has a choice of finite segment shapes, including
 -- zero on either side.  The height limit is a property of the chosen keys.

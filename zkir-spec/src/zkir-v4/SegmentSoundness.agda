@@ -8,13 +8,13 @@ open import zkir-v4.CircuitProperties ⋯ using (Trace)
 open import zkir-v4.CircuitEffects ⋯ using (PreparationLaws)
 open import zkir-v4.EncodingProperties ⋯ using (EncodingLaws)
 open import zkir-v4.ProducerCorrespondence ⋯ using (module ForKey)
-open import zkir-v4.Protocol ⋯ using (instance-fields)
-open import zkir-v4.RecursiveVerification ⋯ using (DirectLaws)
+open import zkir-v4.Protocol ⋯ using (instance-fields; KeyArity)
 open import zkir-v4.SegmentClaims ⋯
 open import zkir-v4.SegmentJoinObserve ⋯ using (observe-join)
 open import zkir-v4.SegmentLeaf ⋯ using (idle-observe; tick-observe)
 open import zkir-v4.SegmentSource ⋯
 open import zkir-v4.SegmentStatic ⋯ using (KeysSeparated; producer; resolve-left; resolve-right)
+open import zkir-v4.SequentialSource ⋯ using (fields-width)
 
 open import zkir-v4.Syntax ⋯ using (IrSource)
 open import zkir-v4.TreeTrace ⋯ using (ChildLink)
@@ -22,21 +22,34 @@ open import zkir-v4.TreeTrace ⋯ using (ChildLink)
 open import Data.List using (List; []; _∷_; map)
 open import Data.List.Relation.Unary.All as All using (All)
 open import Data.Nat using (ℕ; _≤_)
+open import Data.Nat.Properties using (<-≤-trans)
 open import Data.Product using (∃; _×_; _,_)
 open import Data.Sum as Sum using (_⊎_)
-open import Relation.Binary.PropositionalEquality using (sym; subst)
+open import Relation.Binary.PropositionalEquality using (refl; sym; subst; trans)
 
 module Checking (limit : ℕ) (keys ledger-keys : Shape → List Byte)
   (Direct Ledger : List Byte → List Fr → List Byte → Set)
   (tables : ∀ t → height t ≤ limit → KeysSeparated keys t)
   (chip : PreparationLaws)
-  (laws : ∀ t → height t ≤ limit → ∀ pi → DirectLaws Direct (keys t) pi) where
+  (arity : KeyArity)
+  (schemas : InnerSchema arity keys limit)
+  (laws : InnerLaws arity keys limit Direct) where
 
   open Family limit keys ledger-keys Direct Ledger
   open Claim
   open App
 
   private
+    child-schema : Sound.ChildSchema arity
+    child-schema {parent = parent} {child = seg t h c a b} edge
+      rewrite source-count keys t | fields-width (steps t) c a b =
+      schemas t (<-≤-trans (Sound.RequiredChild.smaller edge) (within parent))
+
+    child-laws : Sound.ChildLaws arity
+    child-laws {parent = parent} {child = seg t h c a b} edge
+      with Sound.RequiredChild.carried edge | trans (Sound.RequiredChild.count-matches edge) (source-count keys t)
+    ... | carry ∷ [] | refl = laws t (<-≤-trans (Sound.RequiredChild.smaller edge) (within parent)) c a b carry
+
     join-rule : ∀ l r h c a b {w start final} →
       let parent = seg (join l r) h c a b
           code = IrSource.instructions (src parent)
@@ -92,7 +105,7 @@ module Checking (limit : ℕ) (keys ledger-keys : Shape → List Byte)
 
     module Tree = Sound.Prove well-founded codecs chip
       (λ q → producer keys (shape q) (tables (shape q) (within q)))
-      extract (λ q → laws (shape q) (within q)) observe
+      extract arity child-schema child-laws observe
 
     execution-or-bad-fold : ∀ t h c a b (pr : Root.Proof (seg t h c a b))
       (ok : Root.Accepts (seg t h c a b) (count (seg t h c a b)) pr (statement (seg t h c a b))) →

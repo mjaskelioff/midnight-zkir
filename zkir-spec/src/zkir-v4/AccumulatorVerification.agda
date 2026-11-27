@@ -5,7 +5,7 @@ module zkir-v4.AccumulatorVerification (⋯ : Assumptions) (open Assumptions ⋯
 
 open import zkir-v4.AccumulatorEffects ⋯ using (Prepared; Valid)
 open import zkir-v4.AccumulatorObligations ⋯ using
-  (PreparationClaim; PreparationsSatisfy; map-preparations; BadFold; sound-or-bad-fold)
+  (PreparationClaim; PreparationsSatisfy; zip-preparations; BadFold; sound-or-bad-fold)
 open import zkir-v4.Circuit ⋯
 open import zkir-v4.CircuitAccumulatorFrame ⋯ using (circuit-init-store; circuit-step-frame; CircuitFrame)
 open import zkir-v4.CircuitEffects ⋯ using (PreparationLaws)
@@ -18,7 +18,6 @@ open import zkir-v4.ProducerStore ⋯ using (StoreTyped; infer-success; fold-con
 open import zkir-v4.Protocol ⋯ using (module Verification; exposures; instance-fields)
 open import zkir-v4.RecursiveVerification ⋯ using (instance-inj; DirectLaws; module Active)
 open import zkir-v4.Syntax ⋯
-open import zkir-v4.Validation ⋯ using (resolve-vk)
 
 open import Data.Bool using (true; false)
 open import Data.List using (List; []; _∷_; length; map)
@@ -117,16 +116,20 @@ module Ledger (src : IrSource) (OuterOK : List Byte → List Fr → Set) where
     e = bind-execution codecs producer extract pr stmt ok
 
   module Inner (Direct : List Byte → List Fr → List Byte → Set)
-               (chip : PreparationLaws)
-               (laws : ∀ hash key pi → resolve-vk hash (IrSource.inner-vks src) ≡ just key →
-                   key-well-formed key ≡ true → DirectLaws Direct key pi) where
+               (chip : PreparationLaws) where
+
+    -- Only active preparations on an extracted execution need verifier agreement.
+    LawsOnRun : Set
+    LawsOnRun = ∀ {carried stmt} (e : BoundRun carried stmt) →
+      PreparationsSatisfy (λ p → DirectLaws Direct (Prepared.key p) (Prepared.fields p))
+        code (SatisfiedRun.path (BoundRun.run e))
 
     DirectlyAccepted : PreparationClaim src
     DirectlyAccepted e = ∃ λ bytes → Direct (Prepared.key e) (Prepared.fields e) bytes
 
-    preparations-or-bad-fold : EncodingLaws → Producer src → ForKey.ExtractsWitness src OuterOK →
+    preparations-or-bad-fold : LawsOnRun → EncodingLaws → Producer src → ForKey.ExtractsWitness src OuterOK →
       ∀ pr stmt → Accepts (exposures code) pr stmt → Accounted DirectlyAccepted pr stmt
-    preparations-or-bad-fold codecs producer extract pr stmt ok with openings-or-bad-fold codecs producer extract pr stmt ok
+    preparations-or-bad-fold laws codecs producer extract pr stmt ok with openings-or-bad-fold codecs producer extract pr stmt ok
     ... | accounted = record
       { execution = Accounted.execution accounted ; obligations = direct-result }
       where
@@ -134,11 +137,11 @@ module Ledger (src : IrSource) (OuterOK : List Byte → List Fr → Set) where
       direct-result : PreparationsSatisfy DirectlyAccepted code path ⊎ BadFold code path
       direct-result with Accounted.obligations accounted
       ... | inj₂ bad = inj₂ bad
-      ... | inj₁ all-valid = inj₁ (map-preparations direct code path all-valid)
+      ... | inj₁ all-valid = inj₁ (zip-preparations direct code path (laws (Accounted.execution accounted)) all-valid)
         where
         direct : ∀ {st g hash ops id out st′} (e : Prepared src st g hash ops id out st′) →
-          Prepared.active e ≡ true → Valid (Prepared.opening e) → DirectlyAccepted e
-        direct {hash = h} e on = Active.circuit-to-direct
-          (laws h (Prepared.key e) (Prepared.fields e) (Prepared.key-ok e) (Prepared.parsed e))
+          Prepared.active e ≡ true → DirectLaws Direct (Prepared.key e) (Prepared.fields e) →
+          Valid (Prepared.opening e) → DirectlyAccepted e
+        direct e on law = Active.circuit-to-direct law
           chip (Prepared.parsed e) (Prepared.raw e) (Prepared.opening e)
           (subst (λ flag → prepare-circuit _ _ _ flag ≡ just _) on (Prepared.prepared e))

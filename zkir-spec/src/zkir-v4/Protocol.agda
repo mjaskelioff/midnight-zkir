@@ -7,6 +7,7 @@ open import zkir-v4.Syntax ⋯
 open import zkir-v4.Encoding ⋯ using (encode-accumulator)
 open import Data.List.Base using (List; []; _∷_; _++_; length; concatMap; take; drop)
 open import Data.List.Relation.Unary.All using (All)
+open import Data.Maybe.Base using (Maybe; just)
 open import Data.Nat.Base using (ℕ; _+_; _*_)
 open import Data.Bool.Base using (T)
 open import Data.List.Properties using (length-++)
@@ -37,6 +38,28 @@ block-width : ∀ as → length (concatMap encode-accumulator as) ≡ length as 
 block-width [] = refl
 block-width (a ∷ as) rewrite length-++ (encode-accumulator a) {concatMap encode-accumulator as}
                            | accumulator-width a | block-width as = refl
+
+instance-width : ∀ as statement → length (instance-fields as statement) ≡ length as * 12 + length statement
+instance-width as statement = trans (length-++ (concatMap encode-accumulator as) {statement})
+  (cong (_+ length statement) (block-width as))
+
+-- Processed verification keys are opaque.  The caller supplies their
+-- expected public-input arity and binds it to the circuit's schema.
+KeyArity : Set
+KeyArity = List Byte → Maybe ℕ
+
+KeySchema : KeyArity → List Byte → ℕ → ℕ → Set
+KeySchema arity key count statement-width = arity key ≡ just (count * 12 + statement-width)
+
+MatchesKey : KeyArity → List Byte → List Fr → Set
+MatchesKey arity key fields = arity key ≡ just (length fields)
+
+instance-matches-key : ∀ arity key as statement {count statement-width} →
+  KeySchema arity key count statement-width → length as ≡ count → length statement ≡ statement-width →
+  MatchesKey arity key (instance-fields as statement)
+instance-matches-key arity key as statement {count} schema count-ok statement-ok = trans schema
+  (cong just (sym (trans (instance-width as statement)
+    (trans (cong (λ n → n * 12 + length statement) count-ok) (cong ((count * 12) +_) statement-ok)))))
 
 private
   take-prefix : ∀ (xs ys : List Fr) → take (length xs) (xs ++ ys) ≡ xs

@@ -94,7 +94,7 @@ module ForKey (src : IrSource) (OuterOK : List Byte → List Fr → Set) where
   Explains : Proof → List Fr → Set
   Explains pr stmt =
     (∃ λ w → ∃ λ p → ∃ λ final → extract src w ≡ just p × preprocess src p ≡ just final
-       × State.pis final ≡ stmt) × All PairingOK (Proof.carried pr)
+       × State.exposed final ≡ Proof.carried pr × State.pis final ≡ stmt) × All PairingOK (Proof.carried pr)
 
   -- A source-specific argument may use constraints established by preceding
   -- instructions to prove a guard or an exact comparison bound.

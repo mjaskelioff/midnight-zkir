@@ -4,11 +4,12 @@ open import zkir-v4.Assumptions
 module zkir-v4.SequentialCompleteness (⋯ : Assumptions) (open Assumptions ⋯) where
 
 open import zkir-v4.CircuitEffects ⋯ using (Preparation)
-open import zkir-v4.Protocol ⋯ using (instance-fields; module Verification)
+open import zkir-v4.Protocol ⋯ using (instance-fields; KeyArity; MatchesKey; module Verification)
 open import zkir-v4.ProtocolProperties ⋯ using (module Backend)
 open import zkir-v4.RecursiveVerification ⋯ using (FoldComplete; Valid)
 open import zkir-v4.SequentialSource ⋯
-  using (source; validated; fields; carried-count; iterate; Observation; initial; advanced; observation-count; single; batch)
+  using (source; validated; fields; carried-count; iterate; Observation; initial; advanced; observation-count;
+         single; batch; InnerSchema; counter-instance-width)
 open import zkir-v4.SequentialWitness ⋯ using (build)
 
 open import Data.Bool using (true)
@@ -18,12 +19,13 @@ open import Data.Maybe using (just)
 open import Data.Nat using (ℕ; zero; suc; _≤_)
 open import Data.Nat.Properties using (≤-trans; n≤1+n)
 open import Data.Product using (∃; _×_; _,_)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl; subst)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; cong; sym; trans; subst)
 
 module Counter
   (inner-key ledger-key : ℕ → List Byte)
   (Poseidon Blake2b : List Byte → List Fr → List Byte → Set)
   (limit : ℕ)
+  (arity : KeyArity)
   where
 
   module Inner (n : ℕ) = Verification (λ raw pi → Poseidon (inner-key n) pi raw)
@@ -38,7 +40,10 @@ module Counter
   -- Native verification supplies a valid opening for the same proof bytes
   -- and full instance that the successor will supply to circuit preparation.
   DirectPrepares : Set
-  DirectPrepares = ∀ n → n ≤ limit → ∀ pi raw → Poseidon (inner-key n) pi raw →
+  DirectPrepares = ∀ n → suc n ≤ limit → ∀ ctx carried →
+    length carried ≡ carried-count n →
+    let pi = instance-fields carried (fields n ctx ctx (iterate n ctx)) in
+    MatchesKey arity (inner-key n) pi → ∀ raw → Poseidon (inner-key n) pi raw →
     prepare-compatible (inner-key n) pi raw true ≡ true ×
     (∃ λ a → prepare-active (inner-key n) pi raw ≡ just a × Valid a)
 
@@ -50,6 +55,7 @@ module Counter
     (inner-builds : Builds Poseidon inner-key)
     (ledger-builds : Builds Blake2b ledger-key)
     (parsed : ∀ n → n ≤ limit → key-well-formed (inner-key n) ≡ true)
+    (schemas : InnerSchema arity inner-key limit)
     (direct-prepares : DirectPrepares)
     (prepare : ∀ key pi raw a → key-well-formed key ≡ true →
       Preparation true key pi raw a → prepare-circuit key pi raw true ≡ just a)
@@ -93,19 +99,22 @@ module Counter
         f ∷ [] , advanced ctx ctx (iterate (suc n) ctx) raw opening refl prepared (batch folded) ,
         valid All.∷ All.[]
 
-      advance : ∀ n → n ≤ limit → ∀ ctx → Layer n ctx → Layer (suc n) ctx
-      advance n within ctx layer with prove {Poseidon} {inner-key} inner-builds n within ctx layer
+      advance : ∀ n → suc n ≤ limit → ∀ ctx → Layer n ctx → Layer (suc n) ctx
+      advance n within ctx layer with prove {Poseidon} {inner-key} inner-builds n (predecessor-within n within) ctx layer
       ... | Inner.proof raw child , accepted with
-        direct-prepares n within _ raw (Inner.Accepts.outer-valid {n = n} accepted)
+        direct-prepares n within ctx child (Inner.Accepts.count-matches {n = n} accepted)
+          (trans (schemas n within) (cong just (sym (counter-instance-width n ctx ctx (iterate n ctx) child
+            (Inner.Accepts.count-matches {n = n} accepted)))))
+          raw (Inner.Accepts.outer-valid {n = n} accepted)
       ...   | compatible , opening , native-prepared , good =
         next-layer n ctx raw child opening (Inner.Accepts.count-matches {n = n} accepted)
-          (prepare (inner-key n) _ raw opening (parsed n within) (compatible , native-prepared))
+          (prepare (inner-key n) _ raw opening (parsed n (predecessor-within n within)) (compatible , native-prepared))
           good (Inner.Accepts.pairings {n = n} accepted)
 
       honest-layer : ∀ n → n ≤ limit → ∀ ctx → Layer n ctx
       honest-layer zero _ ctx = [] , initial ctx , All.[]
       honest-layer (suc n) within ctx =
-        advance n previous ctx (honest-layer n previous ctx)
+        advance n within ctx (honest-layer n previous ctx)
         where previous = predecessor-within n within
 
     counter-complete : ∀ ctx n → n ≤ limit → Accepted n ctx ctx (iterate n ctx)

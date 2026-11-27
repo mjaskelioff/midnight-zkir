@@ -7,7 +7,7 @@ open import zkir-v4.Types ⋯
 open import zkir-v4.Syntax ⋯
 open import zkir-v4.Operations ⋯
 open import zkir-v4.Producer ⋯
-open import zkir-v4.ProducerStore ⋯ using (StoreTyped; writes-types; bind-success)
+open import zkir-v4.ProducerStore ⋯ using (StoreTyped; writes-types)
 open import zkir-v4.ProducerValuesHelpers ⋯
 open import Data.Bool using (_∨_) renaming (not to bnot)
 open import Data.List using (List; []; _∷_)
@@ -69,7 +69,7 @@ module Algebra (sig : List IrType) (Γ : Env) (m : Mem) (store : StoreTyped Γ m
     inv-result : ∀ x o v {ws} → resolve m x ≡ just v → compute m (inv x o) ≡ just ws
       → writes-types ws ≡ (o ⦂ typeof v) ∷ []
     inv-result x o (val-native v) seen ok rewrite seen
-      with bind-success (invᶠ v) _ ok
+      with mapped-bind-success (invᶠ v) val-native (write o) ok
     ... | result , _ , written = write-type o (val-native result) refl written
     inv-result x o (val-bytes v) seen ok rewrite seen with () ← ok
     inv-result x o (val-byte v) seen ok rewrite seen with () ← ok
@@ -77,28 +77,28 @@ module Algebra (sig : List IrType) (Γ : Env) (m : Mem) (store : StoreTyped Γ m
     inv-result x o (val-accumulator v) seen ok rewrite seen with () ← ok
     inv-result x o (val-jubjub-point v) seen ok rewrite seen with () ← ok
     inv-result x o (val-jubjub-scalar v) seen ok rewrite seen
-      with bind-success (invJˢ v) _ ok
+      with mapped-bind-success (invJˢ v) val-jubjub-scalar (write o) ok
     ... | result , _ , written = write-type o (val-jubjub-scalar result) refl written
     inv-result x o (val-secp256k1-point v) seen ok rewrite seen with () ← ok
     inv-result x o (val-secp256k1-base v) seen ok rewrite seen
-      with bind-success (invK1ᵇ v) _ ok
+      with mapped-bind-success (invK1ᵇ v) val-secp256k1-base (write o) ok
     ... | result , _ , written = write-type o (val-secp256k1-base result) refl written
     inv-result x o (val-secp256k1-scalar v) seen ok rewrite seen
-      with bind-success (invK1ˢ v) _ ok
+      with mapped-bind-success (invK1ˢ v) val-secp256k1-scalar (write o) ok
     ... | result , _ , written = write-type o (val-secp256k1-scalar result) refl written
     inv-result x o (val-secp256r1-point v) seen ok rewrite seen with () ← ok
     inv-result x o (val-secp256r1-base v) seen ok rewrite seen
-      with bind-success (invPᵇ v) _ ok
+      with mapped-bind-success (invPᵇ v) val-secp256r1-base (write o) ok
     ... | result , _ , written = write-type o (val-secp256r1-base result) refl written
     inv-result x o (val-secp256r1-scalar v) seen ok rewrite seen
-      with bind-success (invPˢ v) _ ok
+      with mapped-bind-success (invPˢ v) val-secp256r1-scalar (write o) ok
     ... | result , _ , written = write-type o (val-secp256r1-scalar result) refl written
     inv-result x o (val-curve25519-point v) seen ok rewrite seen with () ← ok
     inv-result x o (val-curve25519-base v) seen ok rewrite seen
-      with bind-success (invCᵇ v) _ ok
+      with mapped-bind-success (invCᵇ v) val-curve25519-base (write o) ok
     ... | result , _ , written = write-type o (val-curve25519-base result) refl written
     inv-result x o (val-curve25519-scalar v) seen ok rewrite seen
-      with bind-success (invCˢ v) _ ok
+      with mapped-bind-success (invCˢ v) val-curve25519-scalar (write o) ok
     ... | result , _ , written = write-type o (val-curve25519-scalar result) refl written
 
   inv-types : ∀ x o → Rule sig Γ m (inv x o)

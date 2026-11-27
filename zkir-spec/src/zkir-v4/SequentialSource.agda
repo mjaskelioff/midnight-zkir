@@ -13,18 +13,18 @@ open import zkir-v4.ReverseShape ⋯ using (immediate-true)
 open import zkir-v4.Validation ⋯ using (resolve-vk; validate)
 open import zkir-v4.Encoding ⋯ using (encode-accumulator)
 open import zkir-v4.SequentialAccumulator ⋯ using (carried-fields; encoded-state; encode-carried; resolve-carried-fields)
-open import zkir-v4.Protocol ⋯ using (instance-fields)
+open import zkir-v4.Protocol ⋯ using (instance-fields; instance-width; KeyArity; KeySchema)
 
 open import Data.Bool using (true; false)
 open import Data.Empty using (⊥-elim)
 open import Data.List using (List; []; _∷_; _++_; map; length; replicate)
-open import Data.List.Properties using (++-identityʳ)
+open import Data.List.Properties using (++-identityʳ; length-replicate)
 open import Data.Maybe using (just; nothing)
 open import Data.Maybe.Properties using (just-injective)
-open import Data.Nat using (ℕ; zero; suc)
+open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _≤_)
 open import Data.Product using (_×_; _,_; ∃)
 open import Data.Vec using (toList)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; cong; trans)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; cong; cong₂; trans)
 open import Relation.Nullary using (yes; no; does; Dec)
 
 -- The statement length carries the level, so field reduction cannot
@@ -39,6 +39,17 @@ fields n = observed-fields n 0ᶠ
 carried-count : ℕ → ℕ
 carried-count zero = 0
 carried-count (suc _) = 1
+
+fields-width : ∀ n ctx start finish → length (fields n ctx start finish) ≡ 4 + n
+fields-width n _ _ _ = cong (4 +_) (length-replicate n)
+
+counter-instance-width : ∀ n ctx start finish as → length as ≡ carried-count n →
+  length (instance-fields as (fields n ctx start finish)) ≡ carried-count n * 12 + (4 + n)
+counter-instance-width n ctx start finish as count-ok = trans (instance-width as (fields n ctx start finish))
+  (cong₂ (λ count width → count * 12 + width) count-ok (fields-width n ctx start finish))
+
+InnerSchema : KeyArity → (ℕ → List Byte) → ℕ → Set
+InnerSchema arity keys limit = ∀ n → suc n ≤ limit → KeySchema arity (keys n) (carried-count n) (4 + n)
 
 iterate : ℕ → Fr → Fr
 iterate zero x = x
@@ -71,6 +82,14 @@ private
 child-operands : ℕ → List Operand
 child-operands n = imm 0ᶠ ∷ statement-operands n (var start) (var previous)
 
+preparation-operands : ℕ → List Operand
+preparation-operands zero = child-operands zero
+preparation-operands (suc n) = map var carried-fields ++ child-operands (suc n)
+
+preparation-operands-width : ∀ n → length (preparation-operands n) ≡ carried-count n * 12 + (4 + n)
+preparation-operands-width zero = refl
+preparation-operands-width (suc n) = cong (17 +_) (length-replicate n)
+
 advance : Instruction
 advance = add (var previous) (imm 1ᶠ) finish
 
@@ -88,11 +107,11 @@ source : (ℕ → List Byte) → ℕ → IrSource
 source keys zero = mk-ir-source V0 (ctx ⦂ native ∷ []) [] false
   (impact (imm 1ᶠ) (statement-operands zero (var ctx) (var ctx)) ∷ []) []
 source keys (suc zero) = mk-ir-source V0 native-inputs [] false
-  (advance ∷ publish zero ∷ read-proof ∷ prepare (keys zero) (child-operands zero) ∷
+  (advance ∷ publish zero ∷ read-proof ∷ prepare (keys zero) (preparation-operands zero) ∷
    verify-accumulator (var opening) ∷ []) (keys zero ∷ [])
 source keys (suc (suc n)) = mk-ir-source V0 (carried ⦂ accumulator ∷ native-inputs) [] false
   (advance ∷ publish (suc n) ∷ encode (var carried) carried-fields ∷ read-proof ∷
-   prepare (keys (suc n)) (map var carried-fields ++ child-operands (suc n)) ∷
+   prepare (keys (suc n)) (preparation-operands (suc n)) ∷
    accumulate (var opening ∷ var carried ∷ []) folded ∷ verify-accumulator (var folded) ∷ [])
   (keys (suc n) ∷ [])
 

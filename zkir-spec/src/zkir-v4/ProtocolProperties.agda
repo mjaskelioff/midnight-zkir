@@ -7,17 +7,48 @@ open import zkir-v4.Circuit ⋯
 open import zkir-v4.CircuitBridge ⋯ using (view)
 open import zkir-v4.CircuitProof ⋯ using (honest-witness)
 open import zkir-v4.CircuitEffects ⋯ using (PreparationLaws)
-open import zkir-v4.EncodingProperties ⋯ using (EncodingLaws)
+open import zkir-v4.Encoding ⋯ using (encode-accumulator; decode)
+open import zkir-v4.EncodingProperties ⋯ using (EncodingLaws; encode-decode)
 open import zkir-v4.ExtractedWitness ⋯ using (RebuiltShape; rebuilt-satisfies)
 open import zkir-v4.Protocol ⋯
 open import zkir-v4.Semantics ⋯ using (preprocess; full-public-inputs; State; ProofPreimage)
 open import zkir-v4.SemanticsProperties ⋯ using (preprocess-exposure; preprocess-full-inputs)
 open import zkir-v4.Syntax ⋯ using (IrSource)
-open import Data.List using (List; [])
+open import zkir-v4.Types ⋯ using (accumulator; val-accumulator)
+open import Data.List using (List; []; _∷_; _++_; length; concatMap)
+open import Data.List.Properties using (∷-injective; ++-assoc)
 open import Data.List.Relation.Unary.All using (All)
 open import Data.Maybe using (just)
-open import Data.Product using (∃; _,_; proj₂)
-open import Relation.Binary.PropositionalEquality using (_≡_; subst)
+open import Data.Maybe.Properties using (just-injective)
+open import Data.Nat.Properties using (suc-injective)
+open import Data.Product using (∃; _×_; _,_; proj₂)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; subst)
+
+private
+  split-prefix : ∀ (xs ys : List Fr) {u v} → length xs ≡ length ys →
+    xs ++ u ≡ ys ++ v → xs ≡ ys × u ≡ v
+  split-prefix [] [] _ eq = refl , eq
+  split-prefix (x ∷ xs) (y ∷ ys) n eq with ∷-injective eq
+  ... | refl , rest with split-prefix xs ys (suc-injective n) rest
+  ...   | refl , tail = refl , tail
+
+  acc-inj : EncodingLaws → ∀ a b → encode-accumulator a ≡ encode-accumulator b → a ≡ b
+  acc-inj laws a b eq with just-injective
+    (trans (sym (encode-decode laws (val-accumulator a) refl))
+      (trans (cong (decode accumulator) eq) (encode-decode laws (val-accumulator b) refl)))
+  ... | refl = refl
+
+-- A count check fixes the split between the carried block and statement.
+instance-inj : EncodingLaws → ∀ as bs {s t} → length as ≡ length bs →
+  instance-fields as s ≡ instance-fields bs t → as ≡ bs × s ≡ t
+instance-inj laws [] [] _ eq = refl , eq
+instance-inj laws (a ∷ as) (b ∷ bs) {s} {t} n eq with
+  split-prefix (encode-accumulator a) (encode-accumulator b)
+    (trans (accumulator-width a) (sym (accumulator-width b)))
+    (trans (sym (++-assoc (encode-accumulator a) (concatMap encode-accumulator as) s))
+     (trans eq (++-assoc (encode-accumulator b) (concatMap encode-accumulator bs) t)))
+... | head , tail with acc-inj laws a b head | instance-inj laws as bs (suc-injective n) tail
+...   | refl | refl , refl = refl , refl
 
 module Backend (OuterOK : List Byte → List Fr → Set) where
   open Verification OuterOK public

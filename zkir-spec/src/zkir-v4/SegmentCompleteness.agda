@@ -4,9 +4,9 @@ open import zkir-v4.Assumptions
 module zkir-v4.SegmentCompleteness (⋯ : Assumptions) (open Assumptions ⋯) where
 
 open import zkir-v4.CircuitEffects ⋯ using (PreparationLaws)
-open import zkir-v4.Protocol ⋯ using (instance-fields; module Verification)
+open import zkir-v4.Protocol ⋯ using (instance-fields; KeyArity; module Verification)
 open import zkir-v4.ProtocolProperties ⋯ using (module Backend)
-open import zkir-v4.RecursiveVerification ⋯ using (Valid; DirectLaws; module Active)
+open import zkir-v4.RecursiveVerification ⋯ using (Valid; module Active)
 open import zkir-v4.SegmentClaims ⋯
 open import zkir-v4.SegmentJoinWitness ⋯ as Join using ()
 open import zkir-v4.SegmentLeaf ⋯ using (idle-witness; tick-witness)
@@ -16,15 +16,18 @@ open import Data.Bool using (true)
 open import Data.List using (List; []; _∷_; length)
 open import Data.List.Relation.Unary.All as All using (All)
 open import Data.Maybe using (just)
-open import Data.Nat using (ℕ; _≤_; _+_)
+open import Data.Nat using (ℕ; _≤_; _<_; _+_)
+open import Data.Nat.Properties using (<-≤-trans)
 open import Data.Product using (∃; _×_; _,_)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl; trans; sym; subst; cong₂)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; trans; sym; subst; cong; cong₂)
 
 module Proving (limit : ℕ) (keys ledger-keys : Shape → List Byte)
   (Direct Ledger : List Byte → List Fr → List Byte → Set)
   (tables : ∀ t → height t ≤ limit → KeysSeparated keys t)
   (chip : PreparationLaws)
-  (laws : ∀ t → height t ≤ limit → ∀ pi → DirectLaws Direct (keys t) pi) where
+  (arity : KeyArity)
+  (schemas : InnerSchema arity keys limit)
+  (laws : InnerLaws arity keys limit Direct) where
 
   open Family limit keys ledger-keys Direct Ledger
   open Claim
@@ -51,13 +54,15 @@ module Proving (limit : ℕ) (keys ledger-keys : Shape → List Byte)
           opening-valid : Valid opening
           carry-valid : Valid carry
 
-      prepare-child : ∀ q → InnerAccepted q → PreparedChild q
-      prepare-child q (Verification.proof raw as , ok)
+      prepare-child : ∀ q → height (shape q) < limit → InnerAccepted q → PreparedChild q
+      prepare-child q below (Verification.proof raw as , ok)
         with trans (Verification.Accepts.count-matches ok) (source-count keys (shape q))
            | Verification.Accepts.outer-valid ok | Verification.Accepts.pairings ok
       ... | count-ok | valid | pairs with as | count-ok | valid | pairs
       ...   | a ∷ [] | refl | verifies | va All.∷ All.[]
-        with Active.direct-to-circuit (laws (shape q) (within q) _) chip
+        with Active.direct-to-circuit (laws (shape q) below (context q) (start q) (finish q) a
+               (trans (schemas (shape q) below) (cong just (sym
+                 (segment-instance-width (shape q) a (context q) (start q) (finish q)))))) chip
                (parsed (shape q) (within q)) raw verifies
       ...     | opening , prepared , good = record
         { carry = a ; opening = opening ; raw = raw ; prepared = prepared ; opening-valid = good ; carry-valid = va }
@@ -72,8 +77,8 @@ module Proving (limit : ℕ) (keys ledger-keys : Shape → List Byte)
         { witness = w ; final = final ; checked = sat ; publishes = fields-ok
         ; pairings = subst (All Valid) (sym accs-ok) (neutral All.∷ All.[]) }
       build (joined {l} {r} {h} {c} {a} {b} m) (lp All.∷ rp All.∷ All.[])
-        with prepare-child (seg l (left-bound l r h) c a m) lp
-           | prepare-child (seg r (right-bound l r h) c m b) rp
+        with prepare-child (seg l (left-bound l r h) c a m) (<-≤-trans (below-left l r) h) lp
+           | prepare-child (seg r (right-bound l r h) c m b) (<-≤-trans (below-right l r) h) rp
       ... | left | right with fold-four L.opening L.carry R.opening R.carry
             L.opening-valid L.carry-valid R.opening-valid R.carry-valid
         where

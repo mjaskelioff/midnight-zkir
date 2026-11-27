@@ -8,7 +8,7 @@ open import zkir-v4.Syntax ⋯
 open import zkir-v4.Operations ⋯
 open import zkir-v4.Producer ⋯
 open import zkir-v4.ProducerStore ⋯ using (StoreTyped; bind-success; writes-types)
-open import zkir-v4.ProducerValuesHelpers ⋯ using (Rule; fixed; write-type; operand; expect-operand)
+open import zkir-v4.ProducerValuesHelpers ⋯ using (Rule; fixed; write-type; operand; expect-operand; mapped-bind-success)
 open import Data.List using (List; []; _∷_)
 open import Data.Maybe using (just; _>>=_)
 open import Data.Maybe.Properties using (just-injective)
@@ -135,10 +135,10 @@ module _ (sig : List IrType) (Γ : Env) (m : Mem) (store : StoreTyped Γ m) wher
       with coordsJ point
     ... | _ , _ = trans (write-types-eq computed) (just-injective bound)
     into-result p x y (val-secp256k1-point point) declared bound computed rewrite declared
-      with bind-success (coordsK1 point) _ computed
+      with mapped-bind-success (coordsK1 point) (λ { (a , b) → val-secp256k1-base a , val-secp256k1-base b }) _ computed
     ... | (_ , _) , _ , written = trans (write-types-eq written) (just-injective bound)
     into-result p x y (val-secp256r1-point point) declared bound computed rewrite declared
-      with bind-success (coordsP point) _ computed
+      with mapped-bind-success (coordsP point) (λ { (a , b) → val-secp256r1-base a , val-secp256r1-base b }) _ computed
     ... | (_ , _) , _ , written = trans (write-types-eq written) (just-injective bound)
     into-result p x y (val-curve25519-point point) declared bound computed rewrite declared
       with coordsC point
@@ -168,16 +168,16 @@ module _ (sig : List IrType) (Γ : Env) (m : Mem) (store : StoreTyped Γ m) wher
       → (from-base (typeof a) >>= one sig Γ o) ≡ just bs
       → compute m (from-coordinates (x , y) o) ≡ just ws → writes-types ws ≡ bs
     from-result x y o (val-native a) (val-native b) _ rx ry bound computed rewrite rx | ry
-      with bind-success (fromCoordsJ a b) _ computed
+      with mapped-bind-success (fromCoordsJ a b) val-jubjub-point (write o) computed
     ... | q , _ , written = fixed (write-type o (val-jubjub-point q) refl written) bound
     from-result x y o (val-secp256k1-base a) (val-secp256k1-base b) _ rx ry bound computed rewrite rx | ry
-      with bind-success (fromCoordsK1 a b) _ computed
+      with mapped-bind-success (fromCoordsK1 a b) val-secp256k1-point (write o) computed
     ... | q , _ , written = fixed (write-type o (val-secp256k1-point q) refl written) bound
     from-result x y o (val-secp256r1-base a) (val-secp256r1-base b) _ rx ry bound computed rewrite rx | ry
-      with bind-success (fromCoordsP a b) _ computed
+      with mapped-bind-success (fromCoordsP a b) val-secp256r1-point (write o) computed
     ... | q , _ , written = fixed (write-type o (val-secp256r1-point q) refl written) bound
     from-result x y o (val-curve25519-base a) (val-curve25519-base b) _ rx ry bound computed rewrite rx | ry
-      with bind-success (fromCoordsC a b) _ computed
+      with mapped-bind-success (fromCoordsC a b) val-curve25519-point (write o) computed
     ... | q , _ , written = fixed (write-type o (val-curve25519-point q) refl written) bound
     from-result x y o (val-bytes _) _ _ _ _ () _
     from-result x y o (val-byte _) _ _ _ _ () _

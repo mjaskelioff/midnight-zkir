@@ -4,7 +4,7 @@ open import zkir-v4.Assumptions
 module zkir-v4.SequentialVerification (⋯ : Assumptions) (open Assumptions ⋯) where
 
 open import zkir-v4.CircuitEffects ⋯ using (PreparationLaws)
-open import zkir-v4.Protocol ⋯ using (instance-fields; module Verification)
+open import zkir-v4.Protocol ⋯ using (instance-fields; KeyArity; KeySchema; MatchesKey; instance-matches-key; module Verification)
 open import zkir-v4.RecursiveVerification ⋯ using (DirectLaws; module Nested; Valid)
 
 open import Data.Bool using (true)
@@ -17,7 +17,7 @@ open import Data.Nat using (ℕ; zero; suc; _≤_)
 open import Data.Nat.Properties using (≤-trans; n≤1+n)
 open import Data.Product using (∃; _×_; _,_)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
-open import Relation.Binary.PropositionalEquality using (_≡_; subst)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; subst)
 open import Relation.Nullary using (¬_; yes; no)
 
 record Claim (Program Context State : Set) : Set where
@@ -44,7 +44,13 @@ module Chain
   (inner-count ledger-count : ℕ → ℕ)
   (limit : ℕ)
   (parsed : ∀ n → n ≤ limit → key-well-formed (inner-key n) ≡ true)
-  (direct-laws : ∀ n → n ≤ limit → ∀ pi → DirectLaws Direct (inner-key n) pi)
+  (arity : KeyArity)
+  (key-schema : ∀ n → suc n ≤ limit → ∀ start previous → KeySchema arity (inner-key n) (inner-count n)
+    (length (encode (claim program context start previous n))))
+  (direct-laws : ∀ n → suc n ≤ limit → ∀ start previous carried →
+    length carried ≡ inner-count n →
+    let pi = instance-fields carried (encode (claim program context start previous n)) in
+    MatchesKey arity (inner-key n) pi → DirectLaws Direct (inner-key n) pi)
   (Carries : List Accumulator → List Accumulator → Set)
   where
 
@@ -122,17 +128,22 @@ module Chain
       bind-inner = bind {Direct} {inner-key} {inner-count} extract-inner
       bind-root = bind {Ledger} {ledger-key} {ledger-count} extract-root
 
-      recover : ∀ n → n ≤ limit → ∀ start previous {raw carried opening} →
+      recover : ∀ n → suc n ≤ limit → ∀ start previous {raw carried opening} →
         length carried ≡ inner-count n →
         prepare-circuit (inner-key n) (instance-fields carried (statement n start previous))
           raw true ≡ just opening →
         All Valid (opening ∷ carried) →
         ∃ λ direct-raw →
           Inner.Accepts n (inner-count n) (Inner.proof direct-raw carried) (statement n start previous)
-      recover n within start previous count prepared checked =
-        Deferred.deferred-to-direct n within (direct-laws n within _) (Deferred.deferred count _ prepared checked)
+      recover n within start previous {carried = carried} count prepared checked =
+        Deferred.deferred-to-direct n predecessor-within
+          (direct-laws n within start previous carried count
+            (instance-matches-key arity (inner-key n) carried (statement n start previous)
+              (key-schema n within start previous) count refl))
+          (Deferred.deferred count _ prepared checked)
+        where predecessor-within = ≤-trans (n≤1+n n) within
 
-      extend-or-fail : ∀ n → n ≤ limit → ∀ start finish {carried} →
+      extend-or-fail : ∀ n → suc n ≤ limit → ∀ start finish {carried} →
         Layer carried (claim program context start finish (suc n)) →
         All Valid carried →
         (n ≤ limit → ∀ previous pr → Inner.Accepts n (inner-count n) pr (statement n start previous) →
@@ -144,7 +155,7 @@ module Chain
         with All.all? (λ a → T? (pairing-valid a)) (opening ∷ child-carried)
       ... | no invalid = inj₂ record
         { predecessor-level = n
-        ; predecessor-within = within
+        ; predecessor-within = ≤-trans (n≤1+n n) within
         ; start = start
         ; previous = previous
         ; finish = finish
@@ -159,7 +170,7 @@ module Chain
         ; checked = checked
         ; invalid = invalid }
       ... | yes valid with recover n within start previous count prepared valid
-      ...   | direct-raw , previous-ok with continue within previous (Inner.proof direct-raw child-carried) previous-ok
+      ...   | direct-raw , previous-ok with continue (≤-trans (n≤1+n n) within) previous (Inner.proof direct-raw child-carried) previous-ok
       ...     | inj₁ prefix = inj₁ (extend prefix step)
       ...     | inj₂ bad = inj₂ bad
 
@@ -169,7 +180,7 @@ module Chain
     inner-sound-or-bad-carry zero within start finish pr ok with bind-inner zero within start finish pr ok
     ... | base initial = inj₁ (begin initial)
     inner-sound-or-bad-carry (suc n) within start finish pr ok =
-      extend-or-fail n (≤-trans (n≤1+n n) within) start finish
+      extend-or-fail n within start finish
         (bind-inner (suc n) within start finish pr ok) (Inner.Accepts.pairings {n = suc n} ok)
         (λ predecessor-within → inner-sound-or-bad-carry n predecessor-within start)
 
@@ -181,7 +192,7 @@ module Chain
     sound-or-bad-carry zero within start finish pr ok with bind-root zero within start finish pr ok
     ... | base initial = inj₁ (begin initial)
     sound-or-bad-carry (suc n) within start finish pr ok =
-      extend-or-fail n (≤-trans (n≤1+n n) within) start finish
+      extend-or-fail n within start finish
         (bind-root (suc n) within start finish pr ok) (Root.Accepts.pairings {n = suc n} ok)
         (λ predecessor-within → inner-sound-or-bad-carry n predecessor-within start)
 

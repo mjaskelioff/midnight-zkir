@@ -8,7 +8,7 @@ open import zkir-v4.CircuitEffects ⋯ using (PreparationLaws)
 open import zkir-v4.CircuitProperties ⋯ using (satisfying-public-inputs)
 open import zkir-v4.EncodingProperties ⋯ using (EncodingLaws)
 open import zkir-v4.ProducerCorrespondence ⋯ using (module ForKey)
-open import zkir-v4.Protocol ⋯ using (exposures)
+open import zkir-v4.Protocol ⋯ using (exposures; instance-fields; KeyArity; MatchesKey)
 open import zkir-v4.RecursiveVerification ⋯ using (Valid; DirectLaws; instance-inj)
 open import zkir-v4.SequentialSource ⋯ hiding (iterate; validated)
 open import zkir-v4.SequentialSource ⋯ public using (validated)
@@ -20,7 +20,7 @@ open import Data.List using (List; []; _∷_; length)
 open import Data.List.Properties using (∷-injective; length-replicate)
 open import Data.List.Relation.Unary.All as All using (All)
 open import Data.Maybe using (just)
-open import Data.Nat using (ℕ; zero; suc; _≤_)
+open import Data.Nat using (ℕ; zero; suc; _≤_; _+_; _*_)
 open import Data.Product using (∃; _×_; _,_; Σ)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
 open import Data.Unit using (⊤; tt)
@@ -75,12 +75,20 @@ module Counter
   (codecs : EncodingLaws) (chip : PreparationLaws)
   (limit : ℕ)
   (parsed : ∀ n → n ≤ limit → key-well-formed (inner-key n) ≡ true)
-  (laws : ∀ n → n ≤ limit → ∀ pi → DirectLaws Direct (inner-key n) pi) where
+  (arity : KeyArity)
+  (schemas : InnerSchema arity inner-key limit)
+  (laws : ∀ n → suc n ≤ limit → ∀ ctx start finish carried →
+    length carried ≡ carried-count n →
+    let pi = instance-fields carried (fields n ctx start finish) in
+    MatchesKey arity (inner-key n) pi → DirectLaws Direct (inner-key n) pi) where
 
   module Example (context : Fr) = Chain tt context
     (λ _ c x → x ≡ c) (λ _ _ previous finish → finish ≡ previous +ᶠ 1ᶠ)
     encode-claim claim-injective Direct Ledger chip inner-key ledger-key
-    carried-count carried-count limit parsed laws Carries
+    carried-count carried-count limit parsed arity
+    (λ n within start finish → trans (schemas n within)
+      (cong (λ width → just (carried-count n * 12 + width)) (sym (fields-width n context start finish))))
+    (λ n within → laws n within context) Carries
 
   -- Both verification keys authenticate the circuit for the requested
   -- level.  That circuit embeds the preceding level's inner key.

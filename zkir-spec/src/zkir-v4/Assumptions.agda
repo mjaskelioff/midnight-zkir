@@ -380,8 +380,10 @@ record Assumptions : Set₁ where
     persistent-hash-circuit-fn : Alignment → List Fr → Maybe Bytes32
     keccak-circuit-fn          : Alignment → List Fr → Maybe Bytes32
     sha512-circuit-fn          : Alignment → List Fr → Maybe (Vec Byte 64)
-    -- Communications commitment: transient_commit(values, randomness).
-    transient-commit   : List Fr → Fr → Fr
+
+  -- RC1 prepends the opening to the ordered input and return fields.
+  transient-commit : List Fr → Fr → Fr
+  transient-commit message opening = transient-hash-fn (opening ∷ message)
 
   ----------------------------------------------------------------------
   -- Deferred inner proofs (prepare_verification.rs and accumulate.rs).

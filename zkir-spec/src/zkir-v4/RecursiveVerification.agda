@@ -13,22 +13,20 @@ open import zkir-v4.Operations ⋯ using (Mem; ∅; ins; resolveᶠ; to𝔹; _�
 open import zkir-v4.Validation ⋯ using (validate; resolve-vk)
 open import zkir-v4.ReverseShape ⋯ using (immediate-true)
 open import zkir-v4.Protocol ⋯
-open import zkir-v4.Encoding ⋯ using (encode-accumulator; decode)
-open import zkir-v4.EncodingProperties ⋯ using (EncodingLaws; encode-decode)
+open import zkir-v4.EncodingProperties ⋯ using (EncodingLaws)
 open import zkir-v4.ProducerCorrespondence ⋯ using (module ForKey)
 open import zkir-v4.ProtocolProperties ⋯ using (module Backend)
+open import zkir-v4.ProtocolProperties ⋯ public using (instance-inj)
 
 open import Data.Bool using (true; false; T)
 open import Data.Empty using (⊥-elim)
 open import Data.Bool.Properties using (T?)
 import Data.Vec.Base as Vec
-open import Data.List using (List; []; _∷_; _++_; length; map; concatMap)
-open import Data.List.Properties using (∷-injective; ++-assoc)
+open import Data.List using (List; []; _∷_; _++_; length; map)
 open import Data.List.Relation.Unary.All as All using (All)
 open import Data.Maybe using (just; nothing)
 open import Data.Maybe.Properties using (just-injective)
 open import Data.Nat using (ℕ)
-open import Data.Nat.Properties using (suc-injective)
 open import Data.Product using (∃; _×_; _,_; proj₁; proj₂)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
 open import Data.Unit using (⊤; tt)
@@ -152,31 +150,6 @@ Folding folded = FoldComplete
 private
   active : to𝔹 1ᶠ ≡ just true
   active = immediate-true (mk-state ∅ (λ _ → nothing) [] [] [] [])
-
-  split-prefix : ∀ (xs ys : List Fr) {u v} → length xs ≡ length ys →
-    xs ++ u ≡ ys ++ v → xs ≡ ys × u ≡ v
-  split-prefix [] [] _ eq = refl , eq
-  split-prefix (x ∷ xs) (y ∷ ys) n eq with ∷-injective eq
-  ... | refl , rest with split-prefix xs ys (suc-injective n) rest
-  ...   | refl , tail = refl , tail
-
-  acc-inj : EncodingLaws → ∀ a b → encode-accumulator a ≡ encode-accumulator b → a ≡ b
-  acc-inj laws a b eq with just-injective
-    (trans (sym (encode-decode laws (val-accumulator a) refl))
-      (trans (cong (decode accumulator) eq) (encode-decode laws (val-accumulator b) refl)))
-  ... | refl = refl
-
--- A count check fixes the split between the carried block and statement.
-instance-inj : EncodingLaws → ∀ as bs {s t} → length as ≡ length bs →
-  instance-fields as s ≡ instance-fields bs t → as ≡ bs × s ≡ t
-instance-inj laws [] [] _ eq = refl , eq
-instance-inj laws (a ∷ as) (b ∷ bs) {s} {t} n eq with
-  split-prefix (encode-accumulator a) (encode-accumulator b)
-    (trans (accumulator-width a) (sym (accumulator-width b)))
-    (trans (sym (++-assoc (encode-accumulator a) (concatMap encode-accumulator as) s))
-     (trans eq (++-assoc (encode-accumulator b) (concatMap encode-accumulator bs) t)))
-... | head , tail with acc-inj laws a b head | instance-inj laws as bs (suc-injective n) tail
-...   | refl | refl , refl = refl , refl
 
 module Wrapper (table : List (List Byte)) (h₁ h₂ k₁ k₂ : List Byte)
   (key₁ : resolve-vk h₁ table ≡ just k₁) (key₂ : resolve-vk h₂ table ≡ just k₂)

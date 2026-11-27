@@ -4,11 +4,10 @@ open import zkir-v4.Assumptions
 module zkir-v4.StatementSoundness (⋯ : Assumptions) (open Assumptions ⋯) where
 
 open import zkir-v4.Syntax ⋯ using (IrSource)
-open import zkir-v4.Semantics ⋯ using (ProofPreimage; State; preprocess; full-public-inputs)
-open import zkir-v4.SemanticsProperties ⋯ using (preprocess-exposure; preprocess-full-inputs)
+open import zkir-v4.Semantics ⋯ using (State; preprocess)
+open import zkir-v4.SemanticsProperties ⋯ using (preprocess-exposure)
 open import zkir-v4.Validation ⋯ using (validate)
 open import zkir-v4.Circuit ⋯
-open import zkir-v4.CircuitBridge ⋯ using (view)
 open import zkir-v4.CircuitProperties ⋯ using (satisfying-public-inputs)
 open import zkir-v4.CircuitEffects ⋯ using (PreparationLaws; PreparationBackward; preparation-backward)
 open import zkir-v4.CircuitInputs ⋯ using (ValidDeclarations)
@@ -16,11 +15,11 @@ open import zkir-v4.CircuitExtraction ⋯ using (Fragment; extract)
 open import zkir-v4.CircuitReplay ⋯ using (ReplayTrace; extraction-complete-using)
 open import zkir-v4.EncodingProperties ⋯ using (EncodingLaws)
 open import zkir-v4.Protocol ⋯
+open import zkir-v4.ProtocolProperties ⋯ using (instance-inj)
 open import Data.Bool using (true)
-open import Data.List using (List; length; drop)
+open import Data.List using (List; length)
 open import Data.List.Relation.Unary.All using (All)
 open import Data.Maybe using (just)
-open import Data.Nat using (_*_)
 open import Data.Product using (∃; _,_; _×_; proj₂)
 open import Relation.Binary.PropositionalEquality using (_≡_; cong; trans; sym)
 
@@ -50,7 +49,7 @@ module ForKey (src : IrSource) (OuterOK : List Byte → List Fr → Set) where
         → ExtractsShapedWitness → ∀ {pr stmt}
         → Accepts (exposures (IrSource.instructions src)) pr stmt
         → (∃ λ w → ∃ λ p → ∃ λ final → extract src w ≡ just p × preprocess src p ≡ just final
-                  × State.pis final ≡ stmt)
+                  × State.exposed final ≡ Proof.carried pr × State.pis final ≡ stmt)
           × All PairingOK (Proof.carried pr)
   sound-using codecs prepare valid decls backend {pr} {stmt} accepted
     with backend _ _ (Accepts.outer-valid accepted)
@@ -58,7 +57,7 @@ module ForKey (src : IrSource) (OuterOK : List Byte → List Fr → Set) where
     with extraction-complete-using codecs prepare src w _ st _ valid decls
            (WitnessShape.initialized shape) sat (WitnessShape.path shape) (WitnessShape.input-stability shape)
   ...   | p , final , extracted , ran , matches =
-    (w , p , final , extracted , ran , suffix) , Accepts.pairings accepted
+    (w , p , final , extracted , ran , instance-inj codecs as carried count fields) , Accepts.pairings accepted
     where
     as = State.exposed final
     carried = Proof.carried pr
@@ -67,17 +66,12 @@ module ForKey (src : IrSource) (OuterOK : List Byte → List Fr → Set) where
     fields : instance-fields as (State.pis final) ≡ instance-fields carried stmt
     fields = trans (cong full-public-inputsᶜ matches)
               (trans (satisfying-public-inputs {src} {w} {st} sat) bound)
-    suffix : State.pis final ≡ stmt
-    suffix = trans (sym (split-statement as (State.pis final)))
-      (trans (cong (drop (length as * 12)) fields)
-        (trans (cong (λ n → drop (n * 12) (instance-fields carried stmt)) count)
-               (split-statement carried stmt)))
 
   sound : EncodingLaws → PreparationLaws
         → validate src ≡ true → ValidDeclarations (IrSource.inputs src)
         → ExtractsShapedWitness → ∀ {pr stmt}
         → Accepts (exposures (IrSource.instructions src)) pr stmt
         → (∃ λ w → ∃ λ p → ∃ λ final → extract src w ≡ just p × preprocess src p ≡ just final
-                  × State.pis final ≡ stmt)
+                  × State.exposed final ≡ Proof.carried pr × State.pis final ≡ stmt)
           × All PairingOK (Proof.carried pr)
   sound codecs prepare = sound-using codecs (preparation-backward prepare)

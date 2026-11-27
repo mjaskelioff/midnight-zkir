@@ -10,7 +10,7 @@ open import zkir-v4.Producer ⋯
 open import zkir-v4.ProducerStore ⋯ using (StoreTyped; typed-operand; writes-types; bind-success)
 open import Data.Bool using (Bool; true; false; if_then_else_)
 open import Data.List using (List; []; _∷_; map; length)
-open import Data.Maybe using (Maybe; just; nothing)
+open import Data.Maybe using (Maybe; just; nothing; _>>=_)
 open import Data.Maybe.Properties using (just-injective)
 open import Data.Nat using (_≟_)
 open import Data.Product using (_×_; _,_; ∃)
@@ -24,6 +24,12 @@ open import Relation.Binary.PropositionalEquality using (_≡_; refl; trans; sym
 skip : ∀ {A B : Set} (x : Maybe A) {r : Maybe B} {v} → (x >> r) ≡ just v → r ≡ just v
 skip nothing ()
 skip (just _) ok = ok
+
+mapped-bind-success : ∀ {A B C : Set} (m : Maybe A) (map-value : A → B) (f : B → Maybe C) {v}
+  → ((m >>= λ a → just (map-value a)) >>= f) ≡ just v
+  → ∃ λ a → (m ≡ just a) × (f (map-value a) ≡ just v)
+mapped-bind-success nothing _ _ ()
+mapped-bind-success (just a) _ _ ok = a , refl , ok
 
 checked : ∀ {A P : Set} (d : Dec P) {r : Maybe A} {v} → guardD d r ≡ just v → P × r ≡ just v
 checked (no _) ()
