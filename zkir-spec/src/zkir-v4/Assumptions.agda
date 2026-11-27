@@ -389,6 +389,8 @@ record Assumptions : Set₁ where
 
   field
     sha256-bytes : List Byte → Bytes32
+    -- Reading a Processed MidnightVK<KZG> includes its architecture version
+    -- and the PLONK key's supported evaluation domain.
     key-well-formed : List Byte → Bool
     -- Active preprocessing parses the processed verification key and
     -- runs PLONK preparation with the supplied instance and proof bytes.
@@ -396,8 +398,10 @@ record Assumptions : Set₁ where
     -- Synthesis parses the key and invokes the verifier gadget for either
     -- guard value.  It scales the accumulator by the guard and collapses it.
     prepare-circuit : List Byte → List Fr → List Byte → Bool → Maybe Accumulator
-    -- The fixed verifier supports this key, instance layout and proof
-    -- representation for the indicated guard (including inactive padding).
+    -- The key, instance layout and proof representation must be supported.
+    -- Even a disabled preparation needs space for its instance column
+    -- after reserving the blinding rows and one extra row.  DirectLaws
+    -- concerns verification for the same instance, ExactAt for the same bytes.
     prepare-compatible : List Byte → List Fr → List Byte → Bool → Bool
     fold-accumulators : List Accumulator → Maybe Accumulator
     trivial-accumulator : Accumulator

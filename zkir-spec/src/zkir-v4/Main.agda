@@ -29,6 +29,8 @@ import zkir-v4.Encoding
 import zkir-v4.EncodingProperties
 import zkir-v4.ExtractedWitness
 import zkir-v4.ForwardShape
+import zkir-v4.GuardedExamples
+import zkir-v4.GuardedStatementSoundness
 import zkir-v4.InputProperties
 import zkir-v4.Operations
 import zkir-v4.Producer

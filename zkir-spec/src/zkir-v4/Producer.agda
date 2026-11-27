@@ -16,6 +16,7 @@ import Data.Nat.Properties as N
 open import Data.Product.Base using (_×_; _,_)
 import Data.String.Properties as Strings
 open import Data.Unit.Base using (⊤; tt)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl)
 open import Relation.Nullary using (Dec; yes; no)
 open import Relation.Nullary.Decidable using (does)
 
@@ -308,7 +309,9 @@ private
 record Architecture : Set where
   field
     enabled : Chip → Bool
-    pow2-range-columns : ℕ
+    range-check-groups : ℕ
+    -- Nothing selects the backend's lane width for the circuit domain.
+    range-check-bit-len : Maybe ℕ
 
 architecture : IrSource → Maybe Architecture
 architecture s = do
@@ -318,4 +321,12 @@ architecture s = do
         uses-commitment chip (IrSource.do-communications-commitment s)
         ∨ any (λ ti → uses-type chip (TypedIdentifier.val-t ti)) Γ
         ∨ any (uses-instruction chip) (IrSource.instructions s)
-    ; pow2-range-columns = 4 }
+    ; range-check-groups = 1
+    ; range-check-bit-len = nothing }
+
+-- ZKIR selects the same range-check configuration for every inferred source.
+range-check-configuration : ∀ s {a} → architecture s ≡ just a →
+  Architecture.range-check-groups a ≡ 1 × Architecture.range-check-bit-len a ≡ nothing
+range-check-configuration s ok with infer s
+... | nothing with () ← ok
+... | just _ with refl ← ok = refl , refl

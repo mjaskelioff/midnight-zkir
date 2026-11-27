@@ -55,7 +55,9 @@ split-statement : ∀ as stmt → drop (length as * 12) (instance-fields as stmt
 split-statement as stmt rewrite sym (block-width as) = drop-prefix (concatMap encode-accumulator as) stmt
 
 -- The opaque verifier consumes the outer proof bytes and the *whole*
--- instance.  PairingOK refers to one deferred accumulator for the same
+-- instance.  The RC ledger backend checks the key's public-input count
+-- and requires the instance column to fit the usable domain rows.
+-- PairingOK refers to one deferred accumulator for the same
 -- verifier parameters.  Neither cryptographic algorithm is formalized here.
 module Verification (OuterOK : List Byte → List Fr → Set) where
 

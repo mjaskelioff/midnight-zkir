@@ -46,8 +46,9 @@ claim-injective {claim tt c x y n} {claim tt d u v m} eq
 ... | refl , markers = cong (claim tt c x y)
   (trans (sym (length-replicate n {x = 0ᶠ})) (trans (cong length markers) (length-replicate m)))
 
--- Deterministic fold law for the corollaries.  The reduction
--- execution-or-bad-fold recovers a cancellation without this law.
+-- Universal deterministic premise of exact-execution and counter-sound.
+-- The computational bad-fold game instead bounds the chance that an
+-- algorithm can find a pair violating this implication.
 PairSound : Set
 PairSound = ∀ a b f → fold-accumulators (a ∷ b ∷ []) ≡ just f → Valid f → Valid a × Valid b
 
@@ -110,6 +111,8 @@ module Counter
     module Proof (ctx : Fr) = Example.Soundness ctx (local ctx Direct inner-key inner-extracts)
                                                     (local ctx Ledger ledger-key ledger-extracts)
 
+    -- Reduction from acceptance to an exact-length execution or a reached
+    -- binary cancellation, using the extraction and direct-verifier laws.
     execution-or-bad-fold : ∀ ctx n → n ≤ limit → ∀ start finish pr →
       Example.Root.Accepts ctx n (carried-count n) pr (fields n ctx start finish) →
       Example.Execution ctx n start finish ⊎
@@ -121,6 +124,7 @@ module Counter
     ... | inj₂ bad = inj₂ (bad , failed-fold (Example.BadCarry.exposed bad)
                              (Example.BadCarry.checked bad) (Example.BadCarry.invalid bad))
 
+    -- Corollary given the universal pairing implication for binary folds.
     exact-execution : PairSound → ∀ ctx n → n ≤ limit → ∀ start finish pr →
       Example.Root.Accepts ctx n (carried-count n) pr (fields n ctx start finish) →
       Example.Execution ctx n start finish
@@ -134,6 +138,7 @@ module Counter
       endpoints ctx (Example.extend path advance) with endpoints ctx path
       ... | start-ok , end-ok = start-ok , trans advance (cong (_+ᶠ 1ᶠ) end-ok)
 
+    -- Endpoint corollary under the same deterministic premise.
     counter-sound : PairSound → ∀ ctx n → n ≤ limit → ∀ start finish pr →
       Example.Root.Accepts ctx n (carried-count n) pr (fields n ctx start finish) →
       start ≡ ctx × finish ≡ iterate n start
