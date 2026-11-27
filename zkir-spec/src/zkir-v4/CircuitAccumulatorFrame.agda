@@ -252,15 +252,15 @@ circuit-step-writes s w st i@(less-than a b n id) after Γ _ binds _ ok
     demand (n <ᵇ FR-BITS)} binds
 circuit-step-writes s w st i@(persistent-hash a xs id) after Γ _ binds _ ok =
   hash-writes sha256 s w st i after a xs id refl
-    (final-bindings {xs = expect-all (IrSource.outputs s) Γ native xs} binds)
+    (final-bindings {xs = aligned-inputs (IrSource.outputs s) Γ a xs} binds)
     (λ vs → digest-length (persistent-hash-circuit-fn a vs)) ok
 circuit-step-writes s w st i@(keccak256 a xs id) after Γ _ binds _ ok =
   hash-writes keccak s w st i after a xs id refl
-    (final-bindings {xs = expect-all (IrSource.outputs s) Γ native xs} binds)
+    (final-bindings {xs = aligned-inputs (IrSource.outputs s) Γ a xs} binds)
     (λ vs → digest-length (keccak-circuit-fn a vs)) ok
 circuit-step-writes s w st i@(sha512 a xs id) after Γ _ binds _ ok =
   hash-writes sha-512 s w st i after a xs id refl
-    (final-bindings {xs = expect-all (IrSource.outputs s) Γ native xs} binds)
+    (final-bindings {xs = aligned-inputs (IrSource.outputs s) Γ a xs} binds)
     (λ vs → digest-length (sha512-circuit-fn a vs)) ok
 circuit-step-writes s w st i@(public-input g t id) after Γ _ binds _ ok =
   read-writes s w st i after t id refl

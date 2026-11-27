@@ -14,15 +14,15 @@ open import zkir-v4.Circuit ⋯
 open import zkir-v4.CircuitBridge ⋯ using (view)
 open import zkir-v4.CircuitProof ⋯ using (honest-witness)
 open import zkir-v4.CircuitEffects ⋯ using (PreparationForward)
-open import zkir-v4.CircuitForward ⋯ using (forward-using)
+open import zkir-v4.CircuitForward ⋯ using (forward-using; ReadyRun)
 open import zkir-v4.ForwardShape ⋯
-open import zkir-v4.CircuitInputs ⋯ using (init-forward-decoded)
+open import zkir-v4.CircuitInputs ⋯ using (init-forward-decoded; InitialInputsAgree; encode-installed-inputs)
 
 open import Data.List using ([])
 open import Data.Maybe using (just)
 open import Data.Product using (_×_; _,_; proj₂)
 open import Data.Unit using (⊤; tt)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; trans)
 
 -- Conditions on the primitive invocations made by the accepted VM run.
 ForwardDomains : ∀ {p s st is final} → Trace p s st is final → Set
@@ -56,16 +56,29 @@ private
         {rest = rest} bindings-ok ok writes frame tail) domain ,
     supported-trace tail later
 
-forward-with-typed-compute : ComputeTypes → ∀ src p final
-  → PreparationForward → Producer src
+record HonestRun (src : IrSource) (p : ProofPreimage) (final : State)
+                 (accepted : preprocess src p ≡ just final) : Set where
+  private
+    start = AcceptedRun.initial (preprocess-inversion {src} {p} accepted)
+    w = honest-witness p final
+  field
+    inputs-agree : InitialInputsAgree src p w
+    encoded-inputs : encode-inputs (State.mem start) (IrSource.inputs src) ≡ ProofPreimage.inputs p
+    initialized : initᶜ src w ≡ just (view start (State.inner-witnesses final))
+    ready : ReadyRun p src w start (State.inner-witnesses final) (IrSource.instructions src) final []
+
+typed-honest-run : ComputeTypes → ∀ src p final → Producer src
   → (accepted : preprocess src p ≡ just final)
   → ForwardDomains (AcceptedRun.trace (preprocess-inversion {src} {p} accepted))
-  → satisfies src (honest-witness p final) (view final [])
-forward-with-typed-compute operations src p final preparation producer accepted domains
+  → HonestRun src p final accepted
+typed-honest-run operations src p final producer accepted domains
   with infer-success src producer
-... | Γ , _ , inputs , instructions =
-  forward-using src p final preparation accepted agreed initialized
-    (ready-from-preprocess src p final (honest-witness p final) accepted (supported-trace replay domains))
+... | Γ , _ , inputs , instructions = record
+  { inputs-agree = agreed
+  ; encoded-inputs = trans (encode-installed-inputs (honest-witness p final) (InitialStore.values initial)
+                              (InitialStore.installed initial) matches) (InitialStore.raw initial)
+  ; initialized = initialized
+  ; ready = ready-from-preprocess src p final (honest-witness p final) accepted (supported-trace replay domains) }
   where
   accepted-run = preprocess-inversion {src} {p} accepted
   start = AcceptedRun.initial accepted-run
@@ -73,7 +86,17 @@ forward-with-typed-compute operations src p final preparation producer accepted 
   replay = trace-store operations (AcceptedRun.trace accepted-run) Γ
     (WriteFrame.typed-after (InitialStore.frame initial)) instructions
   agreed = initial-agreement src p start final Γ initial (trace-extends replay)
+  matches = proj₂ (proj₂ agreed)
   initialized = init-forward-decoded src p (honest-witness p final) (InitialStore.values initial)
     (init-decodes src p (AcceptedRun.initialized accepted-run))
-    (InitialStore.installed initial) (proj₂ (proj₂ agreed)) refl refl
+    (InitialStore.installed initial) matches refl refl
     (AcceptedRun.initialized accepted-run)
+
+forward-with-typed-compute : ComputeTypes → ∀ src p final
+  → PreparationForward → Producer src
+  → (accepted : preprocess src p ≡ just final)
+  → ForwardDomains (AcceptedRun.trace (preprocess-inversion {src} {p} accepted))
+  → satisfies src (honest-witness p final) (view final [])
+forward-with-typed-compute operations src p final preparation producer accepted domains =
+  forward-using src p final preparation accepted inputs-agree initialized ready
+  where open HonestRun (typed-honest-run operations src p final producer accepted domains)

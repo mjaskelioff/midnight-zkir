@@ -5,8 +5,7 @@ open import zkir-v4.Assumptions
 -- Abstract syntax of zkir-v4  (ir.rs)
 --
 -- `Identifier`, `Operand`, the 51 `Instruction`s, and
--- the `IrSource` record.  `Fr` and `Alignment` come from the trust base;
--- `IrType` from the Types module.
+-- the `IrSource` record.  Hash instructions carry a ledger FAB descriptor.
 ------------------------------------------------------------------------
 
 module zkir-v4.Syntax (⋯ : _) (open Assumptions ⋯) where

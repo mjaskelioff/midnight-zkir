@@ -9,13 +9,15 @@ open import zkir-v4.Circuit ⋯
 open import zkir-v4.CircuitBridge ⋯ using (view)
 open import zkir-v4.CircuitEffects ⋯ using (PreparationForward; PreparationBackward)
 open import zkir-v4.CircuitExtraction ⋯ using (extract)
+open import zkir-v4.CircuitForward ⋯ using (forward-using)
 open import zkir-v4.CircuitProof ⋯ using (honest-witness)
 open import zkir-v4.CircuitProperties ⋯ using (SatisfiedRun; satisfying-run)
 open import zkir-v4.EncodingProperties ⋯ using (EncodingLaws)
 open import zkir-v4.Producer ⋯ using (Producer)
 open import zkir-v4.ProducerCompute ⋯ using (compute-types)
 open import zkir-v4.ProducerSupport ⋯ using (ForwardDomain)
-open import zkir-v4.ProducerForward ⋯ using (ForwardDomains; forward-with-typed-compute)
+open import zkir-v4.ProducerForward ⋯ using (ForwardDomains; forward-with-typed-compute; HonestRun; typed-honest-run)
+open import zkir-v4.StatementUniqueness ⋯ using (canonical; extract-honest)
 import zkir-v4.ReverseProducer ⋯ as Reverse
 open import zkir-v4.ProducerResiduals ⋯ using (unchecked-along; producer-along; static-along)
 open import zkir-v4.ReplayFragment ⋯ using (Fragment; source-residuals)
@@ -46,6 +48,15 @@ producer-forward : ∀ src p final → PreparationForward → Producer src
                  → ForwardDomains (AcceptedRun.trace (preprocess-inversion {src} {p} ran))
                  → satisfies src (honest-witness p final) (view final [])
 producer-forward = forward-with-typed-compute compute-types
+
+producer-honest-round-trip : PreparationForward → ∀ src p final → Producer src
+  → (ran : preprocess src p ≡ just final)
+  → ForwardDomains (AcceptedRun.trace (preprocess-inversion {src} {p} ran))
+  → extract src (honest-witness p final) ≡ just (canonical src p final)
+producer-honest-round-trip prepare src p final producer ran domains =
+  extract-honest src p final prepare ran initialized ready encoded-inputs
+    (forward-using src p final prepare ran inputs-agree initialized ready)
+  where open HonestRun (typed-honest-run compute-types src p final producer ran domains)
 
 producer-extract : EncodingLaws → PreparationBackward
                  → ∀ src w target → Producer src → (sat : satisfies src w target)

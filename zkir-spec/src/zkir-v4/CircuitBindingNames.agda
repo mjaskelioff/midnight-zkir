@@ -168,10 +168,10 @@ bindings-names sig Γ (reconstitute-field d m n o) =
     (single-name sig Γ o native)
 bindings-names sig Γ (transient-hash xs o) =
   past (expect-all sig Γ native xs) (single-name sig Γ o native)
-bindings-names sig Γ (persistent-hash _ xs o) =
-  past (expect-all sig Γ native xs) (single-name sig Γ o bytes32)
-bindings-names sig Γ (keccak256 _ xs o) =
-  past (expect-all sig Γ native xs) (single-name sig Γ o bytes32)
+bindings-names sig Γ (persistent-hash a xs o) =
+  past (aligned-inputs sig Γ a xs) (single-name sig Γ o bytes32)
+bindings-names sig Γ (keccak256 a xs o) =
+  past (aligned-inputs sig Γ a xs) (single-name sig Γ o bytes32)
 bindings-names sig Γ (test-eq x y o) =
   after (ty sig Γ x) λ t →
     past (expect sig Γ t y) (past (demand (B.not (equal t accumulator))) (single-name sig Γ o native))
@@ -208,8 +208,8 @@ bindings-names sig Γ (reverse x o) =
   after (bytelen sig Γ x) λ n → single-name sig Γ o (bytes n)
 bindings-names sig Γ (load-constant t raw o) =
   past (demand (does (length raw ≟ encoded-len t))) (single-name sig Γ o t)
-bindings-names sig Γ (sha512 _ xs o) =
-  past (expect-all sig Γ native xs) (single-name sig Γ o (bytes 64))
+bindings-names sig Γ (sha512 a xs o) =
+  past (aligned-inputs sig Γ a xs) (single-name sig Γ o (bytes 64))
 bindings-names sig Γ (and xs o) =
   bool-names sig Γ xs o
 bindings-names sig Γ (or xs o) =

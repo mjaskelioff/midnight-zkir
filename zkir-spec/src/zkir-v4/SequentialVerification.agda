@@ -14,8 +14,8 @@ open import Data.List using (List; _∷_; length)
 open import Data.List.Relation.Unary.All as All using (All)
 open import Data.Maybe using (just)
 open import Data.Nat using (ℕ; zero; suc; _≤_)
-open import Data.Nat.Properties using (≤-trans; n≤1+n)
-open import Data.Product using (∃; _×_; _,_)
+open import Data.Nat.Properties using (≤-refl; m≤n⇒m≤1+n; ≤-trans; n≤1+n)
+open import Data.Product using (∃; _×_; _,_; proj₁)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl; subst)
 open import Relation.Nullary using (¬_; yes; no)
@@ -98,6 +98,11 @@ module Chain
       checked : All Valid carried
       invalid : ¬ All Valid (opening ∷ child-carried)
 
+  failed-layer : (bad : BadCarry) → Layer (BadCarry.carried bad)
+    (claim program context (BadCarry.start bad) (BadCarry.finish bad) (suc (BadCarry.predecessor-level bad)))
+  failed-layer bad = advance {previous = previous} transition {raw} {child-carried} {opening} count prepared exposed
+    where open BadCarry bad
+
   CheckCarried : Set
   CheckCarried = ∀ {as bs} → Carries as bs → All Valid as → All Valid bs
 
@@ -116,17 +121,44 @@ module Chain
     (extract-root : Local Ledger ledger-key ledger-count)
     where
 
-    private
-      bind : ∀ {Verifies key count} → Local Verifies key count → ∀ n → n ≤ limit → ∀ start finish pr →
+    opaque
+      observed-layer : ∀ {Verifies key count} → Local Verifies key count → ∀ n → n ≤ limit → ∀ start finish pr →
         Verification.Accepts (λ raw pi → Verifies (key n) pi raw) (count n) pr (statement n start finish) →
         Layer (Verification.Proof.carried pr) (claim program context start finish n)
-      bind extract n within start finish pr ok
+      observed-layer extract n within start finish pr ok
         with extract (claim program context start finish n) within (Verification.Proof.raw pr)
              (Verification.Proof.carried pr) (Verification.Accepts.count-matches ok) (Verification.Accepts.outer-valid ok)
       ... | observed , fields , layer = subst (Layer _) (encode-injective fields) layer
 
-      bind-inner = bind {Direct} {inner-key} {inner-count} extract-inner
-      bind-root = bind {Ledger} {ledger-key} {ledger-count} extract-root
+    inner-layer = observed-layer {Direct} {inner-key} {inner-count} extract-inner
+    root-layer = observed-layer {Ledger} {ledger-key} {ledger-count} extract-root
+
+    -- A path starts at the layer extracted from the supplied proof.  Each
+    -- descent keeps the accepted proof for the predecessor's full instance.
+    data Reaches (bad : BadCarry) : ∀ {n start finish carried} →
+      Layer carried (claim program context start finish n) → Set where
+      here : Reaches bad (failed-layer bad)
+      in-predecessor : ∀ {n start previous finish carried raw child-carried opening}
+        {step : Step program context previous finish}
+        {count : length child-carried ≡ inner-count n}
+        {prepared : prepare-circuit (inner-key n) (instance-fields child-carried (statement n start previous))
+                      raw true ≡ just opening}
+        {exposed : Carries carried (opening ∷ child-carried)} →
+        All Valid (opening ∷ child-carried) →
+        (within : n ≤ limit) (direct-raw : List Byte)
+        (ok : Inner.Accepts n (inner-count n) (Inner.proof direct-raw child-carried) (statement n start previous)) →
+        Reaches bad (inner-layer n within start previous (Inner.proof direct-raw child-carried) ok) →
+        Reaches bad (advance {previous = previous} step {raw} {child-carried} {opening} count prepared exposed)
+
+    reached-level : ∀ {bad n start finish carried} {layer : Layer carried (claim program context start finish n)} →
+      Reaches bad layer → suc (BadCarry.predecessor-level bad) ≤ n
+    reached-level here = ≤-refl
+    reached-level (in-predecessor _ _ _ _ path) = m≤n⇒m≤1+n (reached-level path)
+
+    private
+      base-execution : ∀ {start finish carried} → Layer carried (claim program context start finish zero) →
+        Execution zero start finish
+      base-execution (base initial) = begin initial
 
       recover : ∀ n → suc n ≤ limit → ∀ start previous {raw carried opening} →
         length carried ≡ inner-count n →
@@ -143,17 +175,17 @@ module Chain
           (Deferred.deferred count _ prepared checked)
         where predecessor-within = ≤-trans (n≤1+n n) within
 
-      extend-or-fail : ∀ n → suc n ≤ limit → ∀ start finish {carried} →
-        Layer carried (claim program context start finish (suc n)) →
+      extend-or-fail : ∀ n → suc n ≤ limit → ∀ start finish {carried}
+        (layer : Layer carried (claim program context start finish (suc n))) →
         All Valid carried →
-        (n ≤ limit → ∀ previous pr → Inner.Accepts n (inner-count n) pr (statement n start previous) →
-          Execution n start previous ⊎ BadCarry) →
-        Execution (suc n) start finish ⊎ BadCarry
+        ((within : n ≤ limit) → ∀ previous pr (ok : Inner.Accepts n (inner-count n) pr (statement n start previous)) →
+          Execution n start previous ⊎ (∃ λ bad → Reaches bad (inner-layer n within start previous pr ok))) →
+        Execution (suc n) start finish ⊎ (∃ λ bad → Reaches bad layer)
       extend-or-fail n within start finish {carried}
         (advance {previous = previous} step {raw} {child-carried} {opening} count prepared exposed)
         checked continue
         with All.all? (λ a → T? (pairing-valid a)) (opening ∷ child-carried)
-      ... | no invalid = inj₂ record
+      ... | no invalid = inj₂ (record
         { predecessor-level = n
         ; predecessor-within = ≤-trans (n≤1+n n) within
         ; start = start
@@ -168,33 +200,44 @@ module Chain
         ; prepared = prepared
         ; exposed = exposed
         ; checked = checked
-        ; invalid = invalid }
+        ; invalid = invalid } , here)
       ... | yes valid with recover n within start previous count prepared valid
       ...   | direct-raw , previous-ok with continue (≤-trans (n≤1+n n) within) previous (Inner.proof direct-raw child-carried) previous-ok
       ...     | inj₁ prefix = inj₁ (extend prefix step)
-      ...     | inj₂ bad = inj₂ bad
+      ...     | inj₂ (bad , path) =
+        inj₂ (bad , in-predecessor valid (≤-trans (n≤1+n n) within) direct-raw previous-ok path)
 
-    inner-sound-or-bad-carry : ∀ n → n ≤ limit → ∀ start finish pr →
-      Inner.Accepts n (inner-count n) pr (statement n start finish) →
-      Execution n start finish ⊎ BadCarry
-    inner-sound-or-bad-carry zero within start finish pr ok with bind-inner zero within start finish pr ok
-    ... | base initial = inj₁ (begin initial)
-    inner-sound-or-bad-carry (suc n) within start finish pr ok =
+    inner-sound-or-reached : ∀ n (within : n ≤ limit) start finish pr
+      (ok : Inner.Accepts n (inner-count n) pr (statement n start finish)) →
+      Execution n start finish ⊎ (∃ λ bad → Reaches bad (inner-layer n within start finish pr ok))
+    inner-sound-or-reached zero within start finish pr ok =
+      inj₁ (base-execution (inner-layer zero within start finish pr ok))
+    inner-sound-or-reached (suc n) within start finish pr ok =
       extend-or-fail n within start finish
-        (bind-inner (suc n) within start finish pr ok) (Inner.Accepts.pairings {n = suc n} ok)
-        (λ predecessor-within → inner-sound-or-bad-carry n predecessor-within start)
+        (inner-layer (suc n) within start finish pr ok) (Inner.Accepts.pairings {n = suc n} ok)
+        (λ predecessor-within → inner-sound-or-reached n predecessor-within start)
 
     -- The root uses the ledger verifier. Only its predecessor goes through
     -- the deferred-to-direct conversion for the inner transcript.
-    sound-or-bad-carry : ∀ n → n ≤ limit → ∀ start finish pr →
-      Root.Accepts n (ledger-count n) pr (statement n start finish) →
-      Execution n start finish ⊎ BadCarry
-    sound-or-bad-carry zero within start finish pr ok with bind-root zero within start finish pr ok
-    ... | base initial = inj₁ (begin initial)
-    sound-or-bad-carry (suc n) within start finish pr ok =
+    sound-or-reached : ∀ n (within : n ≤ limit) start finish pr
+      (ok : Root.Accepts n (ledger-count n) pr (statement n start finish)) →
+      Execution n start finish ⊎ (∃ λ bad → Reaches bad (root-layer n within start finish pr ok))
+    sound-or-reached zero within start finish pr ok =
+      inj₁ (base-execution (root-layer zero within start finish pr ok))
+    sound-or-reached (suc n) within start finish pr ok =
       extend-or-fail n within start finish
-        (bind-root (suc n) within start finish pr ok) (Root.Accepts.pairings {n = suc n} ok)
-        (λ predecessor-within → inner-sound-or-bad-carry n predecessor-within start)
+        (root-layer (suc n) within start finish pr ok) (Root.Accepts.pairings {n = suc n} ok)
+        (λ predecessor-within → inner-sound-or-reached n predecessor-within start)
+
+    inner-sound-or-bad-carry : ∀ n → n ≤ limit → ∀ start finish pr →
+      Inner.Accepts n (inner-count n) pr (statement n start finish) → Execution n start finish ⊎ BadCarry
+    inner-sound-or-bad-carry n within start finish pr ok =
+      Data.Sum.map₂ proj₁ (inner-sound-or-reached n within start finish pr ok)
+
+    sound-or-bad-carry : ∀ n → n ≤ limit → ∀ start finish pr →
+      Root.Accepts n (ledger-count n) pr (statement n start finish) → Execution n start finish ⊎ BadCarry
+    sound-or-bad-carry n within start finish pr ok =
+      Data.Sum.map₂ proj₁ (sound-or-reached n within start finish pr ok)
 
     private
       exclude-failure : ∀ {n start finish} → CheckCarried →

@@ -158,6 +158,12 @@ private
   encode-stored m (_∷ᵈ_ {ti = ti} v (_ , _ , rest)) (found , rest-found)
     rewrite found | encode-stored m rest rest-found = refl
 
+encode-installed-inputs : ∀ w {ds m} (values : DeclaredValues ds)
+  → install-declared ∅ values ≡ m → Matches w values
+  → encode-inputs m ds ≡ declared-raw values
+encode-installed-inputs w values refl matches =
+  encode-stored (install-declared ∅ values) values (install-stored w ∅ values matches)
+
 -- Reads the cells produced by circuit initialization in declaration order.
 -- Repeated names still agree with the witness, which gives one value per name.
 declare-decode : EncodingLaws → ∀ w ds {memory} → ValidDeclarations ds
@@ -165,7 +171,7 @@ declare-decode : EncodingLaws → ∀ w ds {memory} → ValidDeclarations ds
   → decode-inputs ds (encode-inputs memory ds) ≡ just memory
 declare-decode laws w ds {memory} valid ok with declare-values w ∅ ds valid ok
 ... | values , refl , matches
-  rewrite encode-stored (install-declared ∅ values) values (install-stored w ∅ values matches) =
+  rewrite encode-installed-inputs w values refl matches =
   decode-inputs-round laws values
 
 -- Reassemble the fields that initialization uses. Replay of the instructions
@@ -239,8 +245,7 @@ initial-inputs-encode : EncodingLaws → ∀ src p w {start}
   → init src p ≡ just start
   → encode-inputs (State.mem start) (IrSource.inputs src) ≡ ProofPreimage.inputs p
 initial-inputs-encode laws src p w (values , raw , matches) initialized =
-  trans (cong (λ m → encode-inputs m (IrSource.inputs src)) initial-memory)
-        (trans (encode-stored (install-declared ∅ values) values (install-stored w ∅ values matches)) raw)
+  trans (encode-installed-inputs w values (sym initial-memory) matches) raw
   where
   initial-memory = init-memory src p (install-declared ∅ values)
     (trans (cong (decode-inputs (IrSource.inputs src)) (sym raw))

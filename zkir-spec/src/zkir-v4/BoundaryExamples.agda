@@ -10,14 +10,16 @@ open import zkir-v4.Semantics ⋯
 import zkir-v4.Circuit
 module C = zkir-v4.Circuit ⋯
 open import zkir-v4.Validation ⋯ using (validate; resolve-vk)
+open import zkir-v4.Producer ⋯ using (admissible)
+open import zkir-v4.ComparisonWidths ⋯ using (check-with-comparison-cap)
 
 open import Data.Bool using (Bool; true; false)
 open import Data.Fin using (zero; suc)
 open import Data.List using (List; []; _∷_; _++_; replicate; drop; take)
 open import Data.Maybe using (just; nothing; map)
-open import Data.Nat using (_≤_; _≤?_; _<?_; _+_; _*_; _^_; _∸_)
+open import Data.Nat using (ℕ; _≤_; _≤?_; _<?_; _+_; _*_; _^_; _∸_)
 open import Data.Nat.Properties using (≤⇒≯)
-open import Data.Product using (_,_)
+open import Data.Product using (_×_; _,_)
 open import Data.Vec using (toList)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl)
 open import Relation.Nullary using (yes; no)
@@ -29,6 +31,47 @@ pack-31 = refl
 pack-32 : pack-bytes (replicate 32 (suc zero)) ≡
           native-from-bytes (replicate 31 (suc zero)) ∷ native-from-bytes (suc zero ∷ []) ∷ []
 pack-32 = refl
+
+private
+  hash-source : Instruction → IrSource
+  hash-source i = mk-ir-source V0 [] [] false (i ∷ []) []
+
+-- Each byte atom starts a fresh limb.  The two atoms need three fields.
+fab-exact : admissible (hash-source (persistent-hash (bytes-atom 1 ∷ bytes-atom 32 ∷ [])
+  (imm 0ᶠ ∷ imm 1ᶠ ∷ imm 0ᶠ ∷ []) "%digest")) ≡ true
+fab-exact = refl
+
+fab-surplus : admissible (hash-source (persistent-hash (field-atom ∷ [])
+  (imm 0ᶠ ∷ imm 1ᶠ ∷ []) "%digest")) ≡ false
+fab-surplus = refl
+
+fab-short : admissible (hash-source (sha512 (bytes-atom 32 ∷ []) (imm 0ᶠ ∷ []) "%digest")) ≡ false
+fab-short = refl
+
+fab-option : admissible (hash-source (keccak256 (option [] ∷ []) (imm 0ᶠ ∷ []) "%digest")) ≡ false
+fab-option = refl
+
+fab-compress : admissible (hash-source (sha512 (compress-atom ∷ []) (imm 0ᶠ ∷ []) "%digest")) ≡ false
+fab-compress = refl
+
+private
+  comparison-source : ℕ → IrSource
+  comparison-source bits = mk-ir-source V0 [] [] false
+    (less-than (imm 0ᶠ) (imm 0ᶠ) bits "%out" ∷ []) []
+
+-- All three sources pass producer admission.  The RC1 checker admits 252
+-- bits and rejects the two larger widths for every witness.
+comparison-252 : ∀ w → (admissible (comparison-source 252) ≡ true) ×
+  (check-with-comparison-cap (comparison-source 252) w ≡ C.check-circuit (comparison-source 252) w)
+comparison-252 w = refl , refl
+
+comparison-253 : ∀ w → (admissible (comparison-source 253) ≡ true) ×
+  (check-with-comparison-cap (comparison-source 253) w ≡ nothing)
+comparison-253 w = refl , refl
+
+comparison-254 : ∀ w → (admissible (comparison-source 254) ≡ true) ×
+  (check-with-comparison-cap (comparison-source 254) w ≡ nothing)
+comparison-254 w = refl , refl
 
 private
   small-bytes : List Byte

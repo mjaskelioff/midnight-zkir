@@ -18,7 +18,7 @@ open import zkir-v4.Types ⋯ using (accumulator; val-accumulator)
 open import Data.List using (List; []; _∷_; _++_; length; concatMap)
 open import Data.List.Properties using (∷-injective; ++-assoc)
 open import Data.List.Relation.Unary.All using (All)
-open import Data.Maybe using (just)
+open import Data.Maybe using (Maybe; just)
 open import Data.Maybe.Properties using (just-injective)
 open import Data.Nat.Properties using (suc-injective)
 open import Data.Product using (∃; _×_; _,_; proj₂)
@@ -55,21 +55,24 @@ module Backend (OuterOK : List Byte → List Fr → Set) where
 
   -- Backend completeness produces proof bytes for a satisfying assignment.
   -- The VM trace supplies the key count and both parts of the instance.
-  FromCircuit : IrSource → Set
-  FromCircuit src = ∀ w st → satisfies src w st
-                  → ∃ λ raw → OuterOK raw (CircuitWitness.full-pis w)
+  module ForCircuit (check : IrSource → CircuitWitness → Maybe CircuitState) where
+    FromCircuit : IrSource → Set
+    FromCircuit src = ∀ w st → check src w ≡ just st
+                    → ∃ λ raw → OuterOK raw (CircuitWitness.full-pis w)
 
-  prover-complete : ∀ {src p final}
-                  → FromCircuit src
-                  → preprocess src p ≡ just final
-                  → satisfies src (honest-witness p final) (view final [])
-                  → All PairingOK (State.exposed final)
-                  → ∃ λ raw → Accepts (exposures (IrSource.instructions src))
-                                      (proof raw (State.exposed final)) (State.pis final)
-  prover-complete {src} {p} {final} backend ran checked pairs with backend _ _ checked
-  ... | raw , verifies = raw , complete {s = src}
-      (proj₂ (preprocess-exposure {src} {p} ran))
-      (subst (OuterOK raw) (preprocess-full-inputs {src} {p} ran) verifies) pairs
+    prover-complete : ∀ {src p final}
+                    → FromCircuit src
+                    → preprocess src p ≡ just final
+                    → check src (honest-witness p final) ≡ just (view final [])
+                    → All PairingOK (State.exposed final)
+                    → ∃ λ raw → Accepts (exposures (IrSource.instructions src))
+                                        (proof raw (State.exposed final)) (State.pis final)
+    prover-complete {src} {p} {final} backend ran checked pairs with backend _ _ checked
+    ... | raw , verifies = raw , complete {s = src}
+        (proj₂ (preprocess-exposure {src} {p} ran))
+        (subst (OuterOK raw) (preprocess-full-inputs {src} {p} ran) verifies) pairs
+
+  open ForCircuit check-circuit public
 
   language-complete : ∀ {src p final} → EncodingLaws → PreparationLaws → FromCircuit src
                     → (ran : preprocess src p ≡ just final) → RebuiltShape src p final ran

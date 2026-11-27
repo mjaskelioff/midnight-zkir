@@ -122,6 +122,14 @@ eq-types [] [] = true
 eq-types (t ∷ ts) (u ∷ us) = equal t u ∧ eq-types ts us
 eq-types _ _ = false
 
+-- Number of native operands consumed by the RC1 FAB synthesis walk.
+alignment-width : Alignment → Maybe ℕ
+alignment-width [] = just 0
+alignment-width (field-atom ∷ rest) = M.map (1 +_) (alignment-width rest)
+alignment-width (bytes-atom n ∷ rest) = M.map (bytes-encoded-len n +_) (alignment-width rest)
+alignment-width (compress-atom ∷ _) = nothing
+alignment-width (option _ ∷ _) = nothing
+
 -- Returns the bindings to be added by one instruction.
 module _ (signature : List IrType) (Γ : Env) where
   ty : Operand → Maybe IrType
@@ -133,6 +141,12 @@ module _ (signature : List IrType) (Γ : Env) where
 
   expect-all : IrType → List Operand → Maybe ⊤
   expect-all t os = check-list (expect t) os >> just tt
+
+  aligned-inputs : Alignment → List Operand → Maybe ⊤
+  aligned-inputs alignment ops = do
+    n ← alignment-width alignment
+    demand (does (length ops N.≟ n))
+    expect-all native ops
 
   guard-ty : Maybe Operand → Maybe ⊤
   guard-ty nothing = just tt
@@ -200,8 +214,8 @@ module _ (signature : List IrType) (Γ : Env) where
   bindings (reconstitute-field d m n o) =
     expect native d >> expect native m >> demand ((0 <ᵇ n) ∧ (n ≤ᵇ 248)) >> one o native
   bindings (transient-hash xs o) = expect-all native xs >> one o native
-  bindings (persistent-hash _ xs o) = expect-all native xs >> one o bytes32
-  bindings (keccak256 _ xs o) = expect-all native xs >> one o bytes32
+  bindings (persistent-hash a xs o) = aligned-inputs a xs >> one o bytes32
+  bindings (keccak256 a xs o) = aligned-inputs a xs >> one o bytes32
   bindings (test-eq x y o) = do
     t ← ty x
     expect t y
@@ -229,7 +243,7 @@ module _ (signature : List IrType) (Γ : Env) where
     one o (bytes n)
   bindings (reverse x o) = bytelen x >>= λ n → one o (bytes n)
   bindings (load-constant t raw o) = demand (does (length raw N.≟ encoded-len t)) >> one o t
-  bindings (sha512 _ xs o) = expect-all native xs >> one o (bytes 64)
+  bindings (sha512 a xs o) = aligned-inputs a xs >> one o (bytes 64)
   bindings (and xs o) = bools xs o
   bindings (or xs o) = bools xs o
   bindings (xor xs o) = bools xs o

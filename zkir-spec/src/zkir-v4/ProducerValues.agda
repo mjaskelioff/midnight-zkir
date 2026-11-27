@@ -39,17 +39,17 @@ module Rules (sig : List IrType) (Γ : Env) (m : Mem) (store : StoreTyped Γ m) 
   persistent-value : ∀ a xs o → Checks (persistent-hash a xs o)
   persistent-value a xs o declared computed with bind-success (resolve-all-Fr m xs) _ computed
   ... | vs , _ , resolved with bind-success (persistent-hash-fn a vs) _ resolved
-  ... | digest , _ , written = fixed (write-type _ _ (cong bytes (length-toList digest)) written) (skip (all′ native xs) declared)
+  ... | digest , _ , written = fixed (write-type _ _ (cong bytes (length-toList digest)) written) (skip (aligned-inputs sig Γ a xs) declared)
 
   keccak-value : ∀ a xs o → Checks (keccak256 a xs o)
   keccak-value a xs o declared computed with bind-success (resolve-all-Fr m xs) _ computed
   ... | vs , _ , resolved with bind-success (keccak-fn a vs) _ resolved
-  ... | digest , _ , written = fixed (write-type _ _ (cong bytes (length-toList digest)) written) (skip (all′ native xs) declared)
+  ... | digest , _ , written = fixed (write-type _ _ (cong bytes (length-toList digest)) written) (skip (aligned-inputs sig Γ a xs) declared)
 
   sha-value : ∀ a xs o → Checks (sha512 a xs o)
   sha-value a xs o declared computed with bind-success (resolve-all-Fr m xs) _ computed
   ... | vs , _ , resolved with bind-success (sha512-fn a vs) _ resolved
-  ... | digest , _ , written = fixed (write-type _ _ (cong bytes (length-toList digest)) written) (skip (all′ native xs) declared)
+  ... | digest , _ , written = fixed (write-type _ _ (cong bytes (length-toList digest)) written) (skip (aligned-inputs sig Γ a xs) declared)
 
   native-not : ∀ x o → Checks (not x o)
   native-not x o declared computed with bind-success (resolve𝔹 m x) _ computed

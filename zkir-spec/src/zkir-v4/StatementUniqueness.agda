@@ -10,7 +10,7 @@ open import zkir-v4.SemanticsProperties ⋯ using (AcceptedRun; Exhausted; prepr
 open import zkir-v4.Circuit ⋯
 open import zkir-v4.CircuitBridge ⋯ using (view)
 open import zkir-v4.CircuitProof ⋯ using (honest-witness)
-open import zkir-v4.CircuitEffects ⋯ using (PreparationLaws)
+open import zkir-v4.CircuitEffects ⋯ using (PreparationLaws; PreparationForward; preparation-forward)
 open import zkir-v4.CircuitEvents ⋯
 open import zkir-v4.CircuitForward ⋯
 open import zkir-v4.CircuitExtraction ⋯ renaming (empty to empty-fragment)
@@ -136,13 +136,13 @@ private
     empty-fragment , refl , record { impacts = refl ; public-reads = refl ; private-reads = refl ; proofs = refl }
 
   gather-fragments : ∀ {p src w st retained is final rest}
-    → PreparationLaws
+    → PreparationForward
     → ReadyRun p src w st retained is final rest
     → Σ Fragment λ f →
         (gather src w (view st retained) is ≡ just f) × Pieces p st retained final rest f
   gather-fragments laws ReadyRun.empty = empty-fragment , refl , identity-pieces _ _ _
   gather-fragments laws (instr ready rest)
-    with agrees-step laws ready | step-fragment ready | gather-fragments laws rest
+    with agrees-step-using laws ready | step-fragment ready | gather-fragments laws rest
   ... | _ , step-ok | first , event-ok , first-pieces | later , gathered , later-pieces
     rewrite step-ok | event-ok | gathered =
     append first later , refl , combine first-pieces later-pieces
@@ -286,7 +286,7 @@ private
   extract-gathered src p final start f initialized gathered raw impacts public-reads private-reads proofs satisfied
     rewrite satisfied | initialized | gathered | raw | impacts | public-reads | private-reads | proofs = refl
 
-extract-honest : ∀ src p final → PreparationLaws
+extract-honest : ∀ src p final → PreparationForward
   → (accepted : preprocess src p ≡ just final)
   → let start = AcceptedRun.initial (preprocess-inversion {src} {p} accepted)
         w = honest-witness p final in
@@ -337,7 +337,7 @@ extract-explanation : EncodingLaws → PreparationLaws → ∀ {src p final}
   → HonestExplanation src p final
   → extract src (honest-witness p final) ≡ just (canonical src p final)
 extract-explanation codecs prepare {src} {p} {final} explanation =
-  extract-honest src p final prepare accepted initialized ready raw satisfying
+  extract-honest src p final (preparation-forward prepare) accepted initialized ready raw satisfying
   where
   open HonestExplanation explanation
   accepted-run = preprocess-inversion {src} {p} accepted

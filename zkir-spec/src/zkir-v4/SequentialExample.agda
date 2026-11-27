@@ -121,16 +121,17 @@ module Counter
 
     -- Reduction from acceptance to an exact-length execution or a reached
     -- binary cancellation, using the extraction and direct-verifier laws.
-    execution-or-bad-fold : ∀ ctx n → n ≤ limit → ∀ start finish pr →
-      Example.Root.Accepts ctx n (carried-count n) pr (fields n ctx start finish) →
+    execution-or-bad-fold : ∀ ctx n (within : n ≤ limit) start finish pr
+      (ok : Example.Root.Accepts ctx n (carried-count n) pr (fields n ctx start finish)) →
       Example.Execution ctx n start finish ⊎
-      (Σ (Example.BadCarry ctx) λ bad → Cancellation (Example.BadCarry.carried bad)
-        (Example.BadCarry.opening bad ∷ Example.BadCarry.child-carried bad))
+      (Σ (Example.BadCarry ctx) λ bad →
+        Proof.Reaches ctx bad (Proof.root-layer ctx n within start finish pr ok) ×
+        Cancellation (Example.BadCarry.carried bad) (Example.BadCarry.opening bad ∷ Example.BadCarry.child-carried bad))
     execution-or-bad-fold ctx n within start finish pr ok
-      with Proof.sound-or-bad-carry ctx n within start finish pr ok
+      with Proof.sound-or-reached ctx n within start finish pr ok
     ... | inj₁ execution = inj₁ execution
-    ... | inj₂ bad = inj₂ (bad , failed-fold (Example.BadCarry.exposed bad)
-                             (Example.BadCarry.checked bad) (Example.BadCarry.invalid bad))
+    ... | inj₂ (bad , path) = inj₂ (bad , path , failed-fold (Example.BadCarry.exposed bad)
+      (Example.BadCarry.checked bad) (Example.BadCarry.invalid bad))
 
     -- Corollary given the universal pairing implication for binary folds.
     exact-execution : PairSound → ∀ ctx n → n ≤ limit → ∀ start finish pr →

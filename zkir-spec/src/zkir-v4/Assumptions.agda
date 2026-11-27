@@ -41,6 +41,16 @@ Byte = Fin 256
 Bytes32 : Set
 Bytes32 = Vec Byte 32
 
+-- Ledger FAB descriptors are ordered sequences.  An option contains its
+-- alternative descriptors, each of which is itself an ordered sequence.
+data AlignmentSegment : Set where
+  field-atom compress-atom : AlignmentSegment
+  bytes-atom : ℕ → AlignmentSegment
+  option : List (List AlignmentSegment) → AlignmentSegment
+
+Alignment : Set
+Alignment = List AlignmentSegment
+
 record Assumptions : Set₁ where
 
   ----------------------------------------------------------------------
@@ -51,8 +61,6 @@ record Assumptions : Set₁ where
     Fr               : Set
     -- ^ BLS12-381 scalar field element; the native field and the base
     --   field of Jubjub (transient_crypto::curve::Fr).
-    Alignment        : Set
-    -- ^ Byte-alignment descriptor (base_crypto::fab::Alignment).
     JubjubPoint      : Set
     -- ^ Point of the Jubjub curve (in its prime-order subgroup).
     JubjubScalar     : Set
